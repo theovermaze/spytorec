@@ -67,10 +67,17 @@ DEFAULT_CONFIG = {
         'notify_on_track_saved': 'true',
         'notify_on_session_end': 'true'
     },
+    'Source': {
+        # mpris: Spotify desktop app over D-Bus (Linux); api: Spotify Web API;
+        # auto: this platform's own source (MPRIS on Linux)
+        'track_source': 'mpris' if platform.system() == 'Linux' else 'auto'
+    },
     'SpotifyAPI': {
         'SPOTIPY_CLIENT_ID': '', 'SPOTIPY_CLIENT_SECRET': ''
     }
 }
+
+TRACK_SOURCES = ('auto', 'mpris', 'api')
 
 
 def load_config() -> configparser.ConfigParser:
@@ -95,6 +102,10 @@ def load_config() -> configparser.ConfigParser:
 
     if cfg.get('Recording', 'sample_rate') not in ['auto', '44100', '48000', '96000']:
         cfg.set('Recording', 'sample_rate', 'auto')
+        modified = True
+
+    if cfg.get('Source', 'track_source').strip().lower() not in TRACK_SOURCES:
+        cfg.set('Source', 'track_source', DEFAULT_CONFIG['Source']['track_source'])
         modified = True
 
     if cfg.get('Recording', 'bit_depth') not in ['16', '24', '32']:

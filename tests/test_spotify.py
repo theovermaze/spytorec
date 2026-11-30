@@ -15,6 +15,11 @@ def _fake_cfg():
     return {"SpotifyAPI": {}}
 
 
+def _cfg(track_source, client_id="", client_secret=""):
+    return {"Source": {"track_source": track_source},
+            "SpotifyAPI": {"spotipy_client_id": client_id, "spotipy_client_secret": client_secret}}
+
+
 class MakePlaybackTests(unittest.TestCase):
     def test_shape_and_coercion(self):
         pb = make_playback(
@@ -143,14 +148,76 @@ class GetSourceTests(unittest.TestCase):
         self.assertIsInstance(src, SmtcSource)
         connect.assert_called_once()
 
-    def test_every_other_platform_uses_the_web_api(self):
+    def test_linux_uses_mpris_by_default(self):
+        from spytorec.spotify.linux_mpris import MprisSource
+
+        with mock.patch("platform.system", return_value="Linux"), \
+             mock.patch.object(MprisSource, "connect") as connect:
+            src = get_source(_fake_cfg())
+        self.assertIsInstance(src, MprisSource)
+        self.assertFalse(src.needs_auth)
+        connect.assert_called_once()
+
+    def test_mpris_can_be_chosen_explicitly(self):
+        from spytorec.spotify.linux_mpris import MprisSource
+
+        with mock.patch("platform.system", return_value="Linux"), \
+             mock.patch.object(MprisSource, "connect"):
+            src = get_source(_cfg("mpris"))
+        self.assertIsInstance(src, MprisSource)
+
+    def test_api_chooses_the_web_api_on_any_platform(self):
+        from spytorec.spotify.web_api import WebApiSource
+
+        for system in ("Linux", "Darwin", "Windows"):
+            with mock.patch("platform.system", return_value=system), \
+                 mock.patch.object(WebApiSource, "connect") as connect:
+                src = get_source(_cfg(" API "))
+            self.assertIsInstance(src, WebApiSource)
+            connect.assert_called_once()
+
+    def test_mpris_needs_no_credentials(self):
+        from spytorec.spotify.linux_mpris import MprisSource
         from spytorec.spotify.web_api import WebApiSource
 
         with mock.patch("platform.system", return_value="Linux"), \
-             mock.patch.object(WebApiSource, "connect") as connect:
-            src = get_source(_fake_cfg())
+             mock.patch.object(MprisSource, "connect"), \
+             mock.patch.object(WebApiSource, "connect") as api:
+            get_source(_cfg("mpris"))
+        api.assert_not_called()
+
+    def test_mpris_falls_back_to_the_web_api_when_credentials_are_set(self):
+        from spytorec.spotify.linux_mpris import MprisSource
+        from spytorec.spotify.web_api import WebApiSource
+
+        with mock.patch("platform.system", return_value="Linux"), \
+             mock.patch.object(MprisSource, "connect", side_effect=RuntimeError("no session bus")), \
+             mock.patch.object(WebApiSource, "connect") as api, \
+             self.assertLogs(level="WARNING"):
+            src = get_source(_cfg("mpris", client_id="id", client_secret="secret"))
         self.assertIsInstance(src, WebApiSource)
-        connect.assert_called_once()
+        api.assert_called_once()
+
+    def test_mpris_without_credentials_raises_its_own_error(self):
+        from spytorec.spotify.linux_mpris import MprisSource
+
+        with mock.patch("platform.system", return_value="Linux"), \
+             mock.patch.object(MprisSource, "connect", side_effect=RuntimeError("no session bus")):
+            with self.assertRaisesRegex(RuntimeError, "no session bus"):
+                get_source(_cfg("mpris"))
+
+    def test_mpris_on_macos_uses_the_platform_source(self):
+        with mock.patch("platform.system", return_value="Darwin"), \
+             mock.patch.object(AppleScriptSource, "connect"), \
+             self.assertLogs(level="WARNING"):
+            src = get_source(_cfg("mpris"))
+        self.assertIsInstance(src, AppleScriptSource)
+
+    def test_an_unknown_choice_means_auto(self):
+        with mock.patch("platform.system", return_value="Windows"), \
+             mock.patch.object(SmtcSource, "connect"):
+            src = get_source(_cfg("carrier-pigeon"))
+        self.assertIsInstance(src, SmtcSource)
 
     def test_a_source_that_will_not_connect_raises(self):
         with mock.patch("platform.system", return_value="Darwin"), \

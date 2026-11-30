@@ -35,6 +35,7 @@ dependencies = [
     "numpy>=1.26.0",
     "Pillow>=10.2.0",
     "soundfile>=0.12.1",
+    "jeepney>=0.7; sys_platform == 'linux'",
     "winrt-Windows.Foundation>=3.2.1; sys_platform == 'win32'",
     "winrt-Windows.Foundation.Collections>=3.2.1; sys_platform == 'win32'",
     "winrt-Windows.Media.Control>=3.2.1; sys_platform == 'win32'",

@@ -151,12 +151,13 @@ def main():
     else:
         hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
 
-    # Track source: the platform's OS media app on macOS and Windows, the Web API elsewhere
+    # Track source: [Source] track_source, by default the platform's own (see selector)
     try:
         source = get_source(cfg)
     except Exception as e:
         console.print(f"[red]Could not initialise a track source: {e}[/red]")
-        console.print("Make sure the Spotify desktop app is running and playing. On Linux, add credentials under [SpotifyAPI].")
+        console.print("Make sure the Spotify desktop app is running. With track_source = api, "
+                      "add credentials under [SpotifyAPI].")
         time.sleep(5)
         sys.exit(1)
 
