@@ -65,8 +65,10 @@ DEFAULT_CONFIG = {
         # artist/album | artist | folder (the name below) | none
         'organize_by': 'artist/album',
         # organize_by = folder: one folder, e.g. a playlist, named by folder_format
+        # and tagged as one album: album = folder, track number = {index}
         'folder': '',
-        'folder_format': '{index} - {artist} - {title}'
+        'folder_format': '{index} - {artist} - {title}',
+        'folder_album_artist': 'Various Artists'
     },
     'Webhooks': {
         'discord_url': '',

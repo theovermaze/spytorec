@@ -12,7 +12,7 @@ from typing import Dict
 
 from mutagen.flac import FLAC, Picture
 from mutagen.mp3 import MP3
-from mutagen.id3 import ID3, TIT2, TPE1, TALB, TYER, TRCK, APIC
+from mutagen.id3 import ID3, TIT2, TPE1, TPE2, TALB, TYER, TRCK, APIC
 
 from spytorec import state
 from spytorec.utils import clean_field, clean_filename, unreserved, fetch_image_bytes, sniff_image_mime
@@ -76,6 +76,24 @@ def _format_name(naming_format: str, tags: Dict) -> str:
     except (KeyError, IndexError, ValueError) as e:
         logging.warning(f"Unusable naming format ({e}), using fallback")
         return f"{tags['track_no']}. {tags['artist']} - {tags['title']}"
+
+
+def album_tags(track_info: Dict, cfg) -> Dict:
+    """Album, track number and album artist to tag a recording with.
+
+    Saved into one folder (a playlist), the folder is the album: numbered by
+    {index} in recording order, under one album artist, so a player shows it
+    as one album in playlist order. Otherwise the track's own album.
+    """
+    naming = cfg['Naming']
+    folder = naming.get('folder', '').strip()
+    if naming.get('organize_by', '').strip().lower() == 'folder' and folder:
+        number = track_info.get('index') or track_info.get('track_number', 0)
+        return {'album': folder, 'tracknumber': str(number).zfill(2),
+                'albumartist': naming.get('folder_album_artist', 'Various Artists').strip() or None}
+    return {'album': track_info['album']['name'],
+            'tracknumber': str(track_info.get('track_number', 0)).zfill(2),
+            'albumartist': None}
 
 
 def get_final_path(out_dir: Path, track_info: Dict, naming_format: str,
@@ -182,7 +200,9 @@ def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
                 logging.info(f"Overwriting existing file: {final_path.name}")
 
         year = track_info['album'].get('release_date', '0000')[:4]
-        track_no = str(track_info.get('track_number', 0)).zfill(2)
+        # Sources that cannot tell the release date give "0000": leave it out
+        year = year if year.strip('0') else None
+        album = album_tags(track_info, cfg)
 
         # Tag a copy: a failed in-place metadata write can damage the source.
         with tempfile.NamedTemporaryFile(prefix='.tmp_tag_', suffix=f'.{output_format}',
@@ -196,16 +216,22 @@ def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
                 audio.add_tags()
             audio.tags.add(TIT2(encoding=3, text=track_info['name']))
             audio.tags.add(TPE1(encoding=3, text=track_info['artists'][0]['name']))
-            audio.tags.add(TALB(encoding=3, text=track_info['album']['name']))
-            audio.tags.add(TYER(encoding=3, text=year))
-            audio.tags.add(TRCK(encoding=3, text=track_no))
+            audio.tags.add(TALB(encoding=3, text=album['album']))
+            if album['albumartist']:
+                audio.tags.add(TPE2(encoding=3, text=album['albumartist']))
+            if year:
+                audio.tags.add(TYER(encoding=3, text=year))
+            audio.tags.add(TRCK(encoding=3, text=album['tracknumber']))
         else:
             audio = FLAC(tagged_file)
             audio['title'] = track_info['name']
             audio['artist'] = track_info['artists'][0]['name']
-            audio['album'] = track_info['album']['name']
-            audio['date'] = year
-            audio['tracknumber'] = track_no
+            audio['album'] = album['album']
+            if album['albumartist']:
+                audio['albumartist'] = album['albumartist']
+            if year:
+                audio['date'] = year
+            audio['tracknumber'] = album['tracknumber']
 
         # Add album art. fetch_image_bytes takes http(s):// and file:// urls
         # alike; MIME is sniffed from the bytes since a local file has no header.
