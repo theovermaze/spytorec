@@ -96,6 +96,33 @@ class RecordingSessionTests(unittest.TestCase):
         self.assertFalse(path.exists())
         self.submit.assert_not_called()
 
+    def test_pause_and_resume_keep_the_same_file(self):
+        path = self.start()
+        self.session.pause_track()
+        self.session.pause_track()
+        self.assertTrue(self.session.paused)
+        self.session.resume_track()
+        self.session.resume_track()
+        self.assertFalse(self.session.paused)
+        self.assertEqual(self.session.path, path)
+        self.audio.pause_recording.assert_called_once_with()
+        self.audio.resume_recording.assert_called_once_with()
+        self.audio.stop_recording.assert_not_called()
+
+    def test_finishing_a_paused_recording_submits_it_and_clears_the_pause(self):
+        self.start()
+        self.session.pause_track()
+        self.session.finish_track(0)
+        self.submit.assert_called_once()
+        self.assertFalse(self.session.paused)
+
+    def test_pause_without_a_recording_does_nothing(self):
+        self.session.pause_track()
+        self.session.resume_track()
+        self.assertFalse(self.session.paused)
+        self.audio.pause_recording.assert_not_called()
+        self.audio.resume_recording.assert_not_called()
+
     def test_mp3_fallback_produces_a_valid_tagged_flac(self):
         with self.assertLogs(level='WARNING'):
             output_format = effective_output_format('MP3')

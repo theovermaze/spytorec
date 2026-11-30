@@ -122,6 +122,85 @@ class BoundaryTest(unittest.TestCase):
 
         self.assertEqual(len(written), 20 + 30)
 
+    # --- pause and resume -------------------------------------------------
+
+    def _push(self, levels) -> list:
+        return [b for level in levels for b in self.tracker.push(_block(level))]
+
+    def test_a_pause_keeps_the_audio_still_on_its_way_and_drops_the_silence(self):
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.4] * 10 + [0.0] * 50)
+        written += self.tracker.end()
+
+        self.assertEqual(len(written), 20 + 30 + 10)
+        self.assertGreater(min(np.max(b) for b in written), 0.0, 'wrote the pause')
+
+    def test_a_resume_continues_from_the_first_sound(self):
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.4] * 5 + [0.0] * 40)
+        self.tracker.resume()
+        written += self._push([0.0] * 20 + [0.6] * 15)
+        written += self.tracker.end()
+
+        self.assertEqual(len(written), 20 + 30 + 5 + 15)
+        self.assertGreater(min(np.max(b) for b in written), 0.0, 'wrote the pause')
+
+    def test_sound_after_the_pause_settled_is_not_recorded(self):
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.0] * 5 + [0.3] * 10)
+        written += self.tracker.end()
+
+        self.assertEqual(len(written), 20 + 30)
+
+    def test_a_pause_that_never_falls_silent_stops_after_the_delay_and_window(self):
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.4] * 200)
+        written += self.tracker.end()
+
+        budget = round((600 + 800) / BLOCK_MS)
+        self.assertEqual(len(written), 20 + 30 + budget)
+
+    def test_a_short_silence_before_the_pause_arrives_is_kept(self):
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.4] * 4 + [0.0] * 2 + [0.4] * 4 + [0.0] * 40)
+        written += self.tracker.end()
+
+        self.assertEqual(len(written), 20 + 30 + 10)
+
+    def test_a_track_change_after_a_pause_does_not_trim_the_paused_recording(self):
+        """The next track's opening never reached the tail, so nothing comes off it."""
+        written = self._record([0.4] * 30)
+        self.tracker.pause()
+        written += self._push([0.0] * 10 + [0.8] * 12)
+        written += self.tracker.end(12 * BLOCK_MS + self.tracker.capture_delay_ms)
+
+        self.assertEqual(len(written), 20 + 30)
+        self.assertLess(max(np.max(b) for b in written), 0.8, 'kept the next track')
+
+    def test_a_recording_holding_for_its_boundary_ignores_a_pause(self):
+        self._fill(40, level=0.4)
+        _, holding = self.tracker.begin(0)
+        self.assertTrue(holding)
+
+        self.tracker.pause()
+
+        self.assertFalse(self.tracker.paused)
+
+    def test_a_new_recording_starts_unpaused(self):
+        self._record([0.4] * 5)
+        self.tracker.pause()
+        self.tracker.end()
+
+        self._fill(40, level=0.4)
+        self.tracker.begin(20 * BLOCK_MS + self.tracker.capture_delay_ms)
+
+        self.assertFalse(self.tracker.paused)
+
     # --- the estimate corrects itself -------------------------------------
 
     def _late_boundary(self, late_blocks: int) -> None:

@@ -24,6 +24,7 @@ engine consumes (a subset of the Spotify Web API ``current_playback`` response):
 (nothing playing, backend not running, transient error).
 """
 
+import time
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional
 
@@ -44,6 +45,11 @@ class TrackSource(ABC):
     def get_playback(self) -> Optional[Dict]:
         """Return a normalised playback dict, or ``None``."""
         raise NotImplementedError
+
+    def wait(self, timeout: float) -> None:
+        """Wait until the next read is due. A source told about changes as
+        they happen returns as soon as one does."""
+        time.sleep(timeout)
 
     def close(self) -> None:
         """Release any resources held by the source."""

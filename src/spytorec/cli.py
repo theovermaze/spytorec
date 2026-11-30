@@ -151,12 +151,13 @@ def main():
     else:
         hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
 
-    # Track source: the platform's OS media app on macOS and Windows, the Web API elsewhere
+    # Track source: [Source] track_source, by default the platform's own (see selector)
     try:
         source = get_source(cfg)
     except Exception as e:
         console.print(f"[red]Could not initialise a track source: {e}[/red]")
-        console.print("Make sure the Spotify desktop app is running and playing. On Linux, add credentials under [SpotifyAPI].")
+        console.print("Make sure the Spotify desktop app is running. With track_source = api, "
+                      "add credentials under [SpotifyAPI].")
         time.sleep(5)
         sys.exit(1)
 
@@ -292,6 +293,12 @@ def main():
                         track = playback['item']
                         track_id = track['id']
 
+                        # Resumed on the paused recording's own track: same file
+                        if session.paused and track_id == current_id:
+                            session.resume_track()
+                            state.set_state(state.STATE_RECORDING)
+                            logging.info(f"Resumed recording: {track['name']}")
+
                         # Handle track change
                         if track_id != current_id:
                             lead_ms = playback_lead_ms(playback, poll_started, poll_gap_ms)
@@ -367,8 +374,16 @@ def main():
                         ))
 
                     else:
-                        # Not playing - cleanup if needed
-                        if state.is_recording:
+                        paused_item = playback.get('item') if playback else None
+                        if (state.is_recording and paused_item
+                                and paused_item.get('id') == current_id):
+                            # Paused on the recording's own track: keep the file open
+                            if not session.paused:
+                                session.pause_track()
+                                state.set_state(state.STATE_PAUSED)
+                                logging.info(f"Paused recording: {paused_item['name']}")
+                        elif state.is_recording:
+                            # Not playing - cleanup if needed
                             state.set_state(state.STATE_STOPPING)
                             session.finish_track(lead_ms=0)
                             current_track = None
@@ -383,11 +398,8 @@ def main():
                             sr, ch, bit_depth, hw_name, output_format, out_dir, cfg
                         ))
 
-                    # Adaptive polling
-                    if playback and playback.get('is_playing'):
-                        time.sleep(0.5)
-                    else:
-                        time.sleep(1.0)
+                    # Adaptive polling; a signal-driven source wakes the loop early
+                    source.wait(0.5 if playback and playback.get('is_playing') else 1.0)
 
                     # Keyboard Polling
                     if kb.kbhit():
