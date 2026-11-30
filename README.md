@@ -143,6 +143,7 @@ On first run, SpytoRec will launch an **Interactive Hardware Discovery Wizard** 
 ```bash
 spytorec --help
   --ffmpeg FFMPEG  Path to ffmpeg executable (default: ffmpeg in PATH)
+  --folder NAME    Save this session into the folder NAME, numbered in recording order
 ```
 
 *(Note: The legacy single-file script is still available as `SpytoRec_v8.0.0.py` in the repository root for backward compatibility.)*
@@ -150,6 +151,31 @@ spytorec --help
 ---
 
 ## 📁 Output Features
+
+### Where recordings go
+
+```ini
+[Naming]
+naming_format = {track_no}. {artist} - {title}
+organize_by = artist/album
+folder =
+folder_format = {index} - {artist} - {title}
+```
+
+| `organize_by`  | Saved as                                                      |
+|----------------|---------------------------------------------------------------|
+| `artist/album` | `Artist/Album/<naming_format>` (default)                      |
+| `artist`       | `Artist/<naming_format>`                                      |
+| `folder`       | `<folder>/<folder_format>`: one folder, e.g. a playlist       |
+| `none`         | `<naming_format>` directly in the output directory            |
+
+Fields: `{artist}`, `{album}`, `{title}`, `{track_no}` (position on the album), `{year}`, and `{index}`: 01, 02, … in recording order, continuing after the highest number already in the folder. Spotify does not tell other apps which playlist is playing or where a track sits in it, so for a playlist record it in order (shuffle off) into a folder of its own:
+
+```bash
+spytorec --folder "Weihnachtslieder für Kinder"
+```
+
+gives `Weihnachtslieder für Kinder/01 - Rolf Zuckowski - In der Weihnachtsbäckerei.flac`, `02 - …`. Stopping and starting again carries on numbering. A track already in the folder is skipped whatever its number (or, with `overwrite_existing = true`, recorded again under its old number). `--folder` lasts for the session only; set `organize_by = folder` and `folder` in config.ini to keep it.
 
 - Tracks saved as FLAC in the chosen directory
 - FLAC includes embedded album art
@@ -170,7 +196,7 @@ spytorec --help
 | Other sounds in recording   | Linux: keep `virtual_sink = true`; only Spotify plays into the SpytoRec device |
 | "Device not found"          | Re-run and use the Interactive Hardware Wizard to select the correct device |
 | Beginning cut off           | Raise `preroll_seconds` in config.ini (default 5) - how much played audio is kept to open a recording with |
-| Previous track bleeding in  | Lower `capture_delay_ms` (default 600) - how long the previous track keeps draining after Spotify reports the change - or narrow `boundary_window_ms` (default 800) |
+| Previous track bleeding in  | `capture_delay_ms` is how long the previous track keeps playing after Spotify reports the change. `auto` (default) starts from the track source's delay (2600 ms over MPRIS on Linux, 600 ms elsewhere) and learns from there; set a number to override it, or narrow `boundary_window_ms` (default 800) |
 | Recording is far too quiet  | macOS: the system slider attenuates the loopback itself. SpytoRec pins it to unity gain - set `force_unity_gain = false` in config.ini to opt out |
 | Failed save                 | The recovery path is printed; keep that file for manual recovery or retry |
 | Ads in recording            | Use Spotify Premium  (eventhough Ads won't recorded in Free Subscriptions)                                              |
