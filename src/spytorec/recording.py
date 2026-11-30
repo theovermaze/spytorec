@@ -209,6 +209,9 @@ def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
                                          dir=temp_file.parent, delete=False) as staged:
             tagged_file = Path(staged.name)
         shutil.copyfile(temp_file, tagged_file)
+        # NamedTemporaryFile creates 0600; the recording has the user's umask
+        # (usually 0644), which a music server or share needs to read it
+        shutil.copymode(temp_file, tagged_file)
 
         if output_format == 'mp3':
             audio = MP3(tagged_file, ID3=ID3)

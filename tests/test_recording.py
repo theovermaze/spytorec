@@ -89,6 +89,15 @@ class FinalizeTests(unittest.TestCase):
         self.assertEqual(FLAC(saved)['title'], ['Song'])
         self.assertEqual(sf.info(saved).frames, 24000)
 
+    def test_a_saved_recording_keeps_the_recording_permissions(self):
+        for mode in (0o644, 0o640):
+            sf.write(self.path, np.random.default_rng(0).uniform(-0.5, 0.5, (24000, 2)),
+                     48000, subtype='PCM_24')
+            self.path.chmod(mode)
+            result = finalize(self.path, self.root, TRACK, f'{{title}} {mode:o}', 'flac', self.cfg)
+            saved = self.root / 'Artist' / 'Album' / result['path']
+            self.assertEqual(saved.stat().st_mode & 0o777, mode)
+
     # --- tags ------------------------------------------------------------
 
     def tags(self, track=TRACK, fmt='{title}'):
