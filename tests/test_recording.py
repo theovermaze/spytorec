@@ -11,7 +11,7 @@ import soundfile as sf
 from mutagen.flac import FLAC
 
 from spytorec.config import DEFAULT_CONFIG
-from spytorec.recording import finalize
+from spytorec.recording import finalize, is_incomplete
 
 
 TRACK = {'id': 'one', 'name': 'Song', 'artists': [{'name': 'Artist'}],
@@ -140,3 +140,48 @@ class FinalizeTests(unittest.TestCase):
     def test_an_unknown_year_is_left_out(self):
         track = dict(TRACK, album=dict(TRACK['album'], release_date='0000'))
         self.assertNotIn('date', self.tags(track))
+
+    # --- replacing an incomplete recording -------------------------------
+
+    def saved(self, name, frames):
+        path = self.root / 'Artist' / 'Album' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(path, np.zeros((frames, 2)), 48000, subtype='PCM_24')
+        return path
+
+    def test_a_recording_well_short_of_its_track_is_incomplete(self):
+        stub = self.saved('Song.flac', 48000 * 2)
+        self.assertTrue(is_incomplete(stub, dict(TRACK, duration_ms=60000)))
+        self.assertFalse(is_incomplete(stub, dict(TRACK, duration_ms=6000)), 'within 5 s')
+        self.assertFalse(is_incomplete(stub, TRACK), 'unknown length')
+        self.assertFalse(is_incomplete(stub, dict(TRACK, duration_ms=0)))
+
+    def test_an_unreadable_recording_counts_as_incomplete(self):
+        broken = self.saved('Song.flac', 1)
+        broken.write_bytes(b'not audio')
+        self.assertTrue(is_incomplete(broken, dict(TRACK, duration_ms=60000)))
+
+    def test_a_longer_recording_replaces_the_incomplete_one(self):
+        stub = self.saved('Song.flac', 4800)
+        result = finalize(self.path, self.root, dict(TRACK, replaces=str(stub)),
+                          '{title}', 'flac', self.cfg)
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['path'], 'Song.flac')
+        self.assertEqual(sf.info(stub).frames, 24000)
+        self.assertEqual(len(list(stub.parent.glob('*.flac'))), 1)
+
+    def test_a_shorter_recording_keeps_both(self):
+        longer = self.saved('Song.flac', 48000)
+        result = finalize(self.path, self.root, dict(TRACK, replaces=str(longer)),
+                          '{title}', 'flac', self.cfg)
+        self.assertTrue(result['ok'])
+        self.assertNotEqual(result['path'], 'Song.flac')
+        self.assertEqual(sf.info(longer).frames, 48000)
+
+    def test_an_incomplete_recording_under_another_name_is_removed(self):
+        stub = self.saved('Old name.flac', 4800)
+        result = finalize(self.path, self.root, dict(TRACK, replaces=str(stub)),
+                          '{title}', 'flac', self.cfg)
+        self.assertTrue(result['ok'])
+        self.assertFalse(stub.exists())
+        self.assertEqual(sf.info(stub.parent / 'Song.flac').frames, 24000)

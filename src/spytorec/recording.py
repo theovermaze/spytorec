@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Dict
 
+import mutagen
 from mutagen.flac import FLAC, Picture
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, TIT2, TPE1, TPE2, TALB, TYER, TRCK, APIC
@@ -23,6 +24,8 @@ _MAX_PATH = 259
 _MIN_PART = 20
 # The `_<timestamp>` a name clash adds, which directories leave room for
 _CLASH = len('_1760000000')
+# A saved recording this much shorter than its track was cut short
+_INCOMPLETE_MS = 5000
 
 _ON_WINDOWS = os.name == 'nt'
 
@@ -167,6 +170,25 @@ def find_recording(out_dir: Path, track_info: Dict, naming_format: str,
     return None, None
 
 
+def recorded_ms(path) -> int:
+    """The length of a saved recording in ms, or 0 when it cannot be read."""
+    try:
+        audio = mutagen.File(path)
+        return int(audio.info.length * 1000) if audio is not None else 0
+    except Exception as e:
+        logging.debug(f"Could not read the length of {path}: {e}")
+        return 0
+
+
+def is_incomplete(path, track_info: Dict) -> bool:
+    """True when a saved recording is clearly shorter than its track: playback
+    was stopped or paused and quit part-way, or joined after the start.
+    A track whose length the source cannot tell is never incomplete.
+    """
+    duration = track_info.get('duration_ms') or 0
+    return duration > _INCOMPLETE_MS and recorded_ms(path) < duration - _INCOMPLETE_MS
+
+
 def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
              naming_format: str, output_format: str, cfg) -> Dict:
     """Tags and moves the recorded file with integrity checking.
@@ -187,9 +209,18 @@ def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
         target_dir, final_path = get_final_path(out_dir, track_info, naming_format, output_format, cfg)
         target_dir.mkdir(parents=True, exist_ok=True)
 
+        # An incomplete recording this one was made to replace. It is only
+        # replaced by a longer one: stopping early again keeps both.
+        replaces = Path(track_info['replaces']) if track_info.get('replaces') else None
+        if replaces is not None and not (replaces.exists()
+                                         and recorded_ms(temp_file) > recorded_ms(replaces)):
+            replaces = None
+
         # Handle existing files
         if final_path.exists():
-            if not cfg['Recording'].getboolean('overwrite_existing'):
+            if replaces is not None and final_path == replaces:
+                logging.info(f"Replacing incomplete recording: {final_path.name}")
+            elif not cfg['Recording'].getboolean('overwrite_existing'):
                 suffix = f"_{int(time.time())}.{output_format}"
                 stem = final_path.stem
                 if _ON_WINDOWS:
@@ -268,6 +299,13 @@ def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
         # Move to final location
         tagged_file.replace(final_path)
         size_mb = round(final_path.stat().st_size / (1024 ** 2), 2)
+        if replaces is not None and replaces != final_path:
+            # Saved under a new name (e.g. the naming changed): drop the stub
+            try:
+                replaces.unlink()
+                logging.info(f"Removed incomplete recording: {replaces.name}")
+            except OSError as e:
+                logging.warning(f"Could not remove incomplete recording {replaces}: {e}")
         try:
             temp_file.unlink()
         except OSError as e:
