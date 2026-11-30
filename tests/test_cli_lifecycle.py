@@ -64,6 +64,7 @@ class CliLifecycleTests(unittest.TestCase):
         """A track source serving `playbacks` in turn, then stopping the session."""
         source = mock.Mock()
         source.name = 'Test source'
+        source.capture_delay_ms = 600
         feed = iter(playbacks)
         def poll():
             try:
@@ -85,6 +86,7 @@ class CliLifecycleTests(unittest.TestCase):
             tracks = [TRACK, dict(TRACK, id='two', name='Second')]
             source = mock.Mock()
             source.name = 'Test source'
+            source.capture_delay_ms = 600
             saved_first = threading.Event()
             playback = iter([
                 {'is_playing': True, 'item': track, 'progress_ms': 1000}
@@ -209,6 +211,20 @@ class CliLifecycleTests(unittest.TestCase):
                              ('spytorec.monitor', 'Monitor of SpytoRec', 48000, 2))
             sink.close.assert_called()
             self.assertEqual(len(list(root.rglob('*.flac'))), 1)
+
+    def test_the_source_delay_reaches_the_boundary_tracker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(Path(directory))
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Recording']['capture_delay_ms'] = 'auto'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            source = self._source([])
+            source.capture_delay_ms = 2600
+            mocks = self._patch_cli(cfg, source, io.StringIO())
+
+            cli.main()
+
+            self.assertEqual(mocks['pipeline'].call_args.kwargs['boundary']['capture_delay_ms'], 2600)
 
     def test_an_explicit_sample_rate_wins_over_the_device_rate(self):
         with tempfile.TemporaryDirectory() as directory:

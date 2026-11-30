@@ -113,6 +113,11 @@ class CommandConfirmationTests(unittest.TestCase):
             send()
             worker.join(2)
 
+    def test_a_stop_waits_long_enough_to_drain_the_largest_delay(self):
+        with mock.patch.object(audio, '_wait_status') as wait:
+            audio.stop_recording(20)
+        self.assertGreaterEqual(wait.call_args.kwargs['timeout'], 5.0 + audio.MAX_DELAY_MS / 1000)
+
     def test_capture_write_error_is_reported_without_a_pending_command(self):
         self.status.put(('error', None, 'write failed'))
         with self.assertRaisesRegex(AudioProcessError, 'write failed'):

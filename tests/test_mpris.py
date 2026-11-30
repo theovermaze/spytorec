@@ -343,6 +343,12 @@ class MprisSourceTest(unittest.TestCase):
         self.assertFalse(thread.is_alive())
 
 
+class CaptureDelayTest(unittest.TestCase):
+
+    def test_mpris_starts_from_the_measured_spotify_delay(self):
+        self.assertEqual(MprisSource.capture_delay_ms, 2600)
+
+
 class TrackIdTest(unittest.TestCase):
 
     def test_an_object_path_gives_the_spotify_id(self):

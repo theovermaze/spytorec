@@ -292,7 +292,8 @@ def main():
 
     session = RecordingSession(out_dir, {
         'mic_id': hw_idx, 'sr': sr, 'ch': ch, 'smooth_meter': smooth_meter,
-        'mic_name': hw_name, 'boundary': settings_from_config(cfg),
+        'mic_name': hw_name,
+        'boundary': settings_from_config(cfg, source.capture_delay_ms),
     }, finalizer.submit, report_failure)
 
     try:

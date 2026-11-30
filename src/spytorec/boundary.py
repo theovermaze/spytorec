@@ -20,8 +20,9 @@ BLOCKSIZE = 1024
 _SILENCE_PEAK = 1e-6  # -120 dBFS
 _GAP_BLOCKS = 3  # ~64ms at 48kHz
 
-# Ceiling on how long a recording waits for its boundary.
-_MAX_DELAY_MS = 2000
+# Ceiling on how long a recording waits for its boundary. Spotify on Linux
+# plays ~2.6s behind what it reports over MPRIS.
+MAX_DELAY_MS = 4000
 _DELAY_SAMPLES = 10
 
 # Audio held in memory before writing to disk, to trim boundaries at track changes
@@ -31,17 +32,26 @@ _TAIL_MS = 2000
 _CLOCK_SLACK_MS = 150
 
 
-def settings_from_config(cfg) -> dict:
-    """The tracker's tunables from [Recording], each floored at zero."""
+def settings_from_config(cfg, source_delay_ms: float = 600) -> dict:
+    """The tracker's tunables from [Recording], each floored at zero.
+
+    `capture_delay_ms = auto` starts from `source_delay_ms`, what the track
+    source knows of how far its audio trails its clock.
+    """
     def _number(key, default):
         try:
             return max(0.0, float(cfg['Recording'].get(key, default)))
         except ValueError:
             return float(default)
 
+    if str(cfg['Recording'].get('capture_delay_ms', 'auto')).strip().lower() == 'auto':
+        capture_delay_ms = max(0.0, float(source_delay_ms))
+    else:
+        capture_delay_ms = _number('capture_delay_ms', source_delay_ms)
+
     return {
         'preroll_seconds': _number('preroll_seconds', '5'),
-        'capture_delay_ms': min(_number('capture_delay_ms', '600'), _MAX_DELAY_MS),
+        'capture_delay_ms': min(capture_delay_ms, MAX_DELAY_MS),
         'boundary_window_ms': _number('boundary_window_ms', '800'),
     }
 
@@ -62,7 +72,7 @@ class BoundaryTracker:
                  capture_delay_ms: float = 600, boundary_window_ms: float = 800):
         self._block_ms = BLOCKSIZE / sr * 1000
         self._preroll_seconds = preroll_seconds
-        self._capture_delay_ms = min(capture_delay_ms, _MAX_DELAY_MS)
+        self._capture_delay_ms = min(capture_delay_ms, MAX_DELAY_MS)
         self._delays = deque([self._capture_delay_ms] * 2, maxlen=_DELAY_SAMPLES)
         self._boundary_window_ms = boundary_window_ms
 
@@ -236,12 +246,13 @@ class BoundaryTracker:
 
         if gap_end is not None and (hold.overran or abs(gap_end - hold.target) <= hold.window):
             # The gap the clock predicted: the track opens here
-            self._learn_delay(hold.lead_ms + gap_end * self._block_ms)
+            self._learn_delay(hold.lead_ms + (hold.dropped + gap_end) * self._block_ms)
             logging.debug(f"Opened on a gap {gap_end - hold.target} blocks from the estimate")
             opening = hold.blocks[gap_end:]
         elif index >= hold.target + hold.window and hold.run >= _GAP_BLOCKS:
             # A gap under way: the track opens where it ends
             hold.overran = True
+            hold.dropped += len(hold.blocks)
             hold.blocks.clear()
             return []
         elif index >= hold.target + hold.window and hold.run > 0:
@@ -259,7 +270,7 @@ class BoundaryTracker:
 
     def _learn_delay(self, observed_ms: float) -> None:
         """Adds an observed boundary to the estimate; past the ceiling it is discarded."""
-        if observed_ms > _MAX_DELAY_MS:
+        if observed_ms > MAX_DELAY_MS:
             return
 
         self._delays.append(max(observed_ms, 0.0))
@@ -269,12 +280,13 @@ class BoundaryTracker:
 class _Hold:
     """Audio held by a recording whose boundary has yet to arrive."""
 
-    __slots__ = ('blocks', 'run', 'overran', 'lead_ms', 'target', 'window')
+    __slots__ = ('blocks', 'run', 'overran', 'dropped', 'lead_ms', 'target', 'window')
 
     def __init__(self, lead_ms: float, target: int, window: int):
         self.blocks = []
         self.run = 0
         self.overran = False
+        self.dropped = 0  # blocks let go while a gap ran on; they still count in time
         self.lead_ms = lead_ms
         self.target = target
         self.window = window
