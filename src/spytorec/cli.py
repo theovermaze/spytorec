@@ -383,11 +383,8 @@ def main():
                             sr, ch, bit_depth, hw_name, output_format, out_dir, cfg
                         ))
 
-                    # Adaptive polling
-                    if playback and playback.get('is_playing'):
-                        time.sleep(0.5)
-                    else:
-                        time.sleep(1.0)
+                    # Adaptive polling; a signal-driven source wakes the loop early
+                    source.wait(0.5 if playback and playback.get('is_playing') else 1.0)
 
                     # Keyboard Polling
                     if kb.kbhit():
