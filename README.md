@@ -72,27 +72,32 @@ SpytoRec v8.1.0+ is now an installable Python package.
 
 ---
 
-### 🐧 Linux (PulseAudio)
+### 🐧 Linux (PulseAudio / PipeWire)
 
-1. Install **Python 3.8+**, `ffmpeg`, and `pavucontrol`:
+1. Install **Python 3.9+**, `ffmpeg`, and `pactl` (`pulseaudio-utils` on Debian/Ubuntu, `libpulse` on Arch; PipeWire needs `pipewire-pulse`):
    ```bash
-   sudo apt update && sudo apt install python3 ffmpeg pavucontrol python3-pip
+   sudo apt update && sudo apt install python3 ffmpeg pulseaudio-utils python3-pip
    ```
-2. Load PulseAudio null sink:
-   ```bash
-   pactl load-module module-null-sink sink_name=spytorec_sink
-   ```
-3. Set Spotify output to **Monitor of spytorec_sink** using `pavucontrol`
-4. Clone repo and install:
+2. Clone repo and install:
    ```bash
    git clone https://github.com/Danidukiyu/spytorec.git
    cd spytorec
    pip install -e .
    ```
-5. Run the tool:
+3. Run the tool:
    ```bash
    spytorec
    ```
+
+SpytoRec records Spotify through an audio device of its own, apart from every other sound on the desktop: on start it creates a sink called **SpytoRec**, moves Spotify's stream into it (and every stream Spotify opens later), and records that sink's monitor. No hardware wizard, no manual routing. You keep hearing Spotify on your current output; set `listen = false` to mute it while recording. On exit Spotify moves back and the sink is removed.
+
+```ini
+[Linux]
+virtual_sink = true   # false: pick any device in the hardware wizard instead
+listen = true         # false: Spotify is silent on your speakers while recording
+```
+
+With `force_unity_gain = true` (default) Spotify's stream and the SpytoRec sink are held at 100%: the recording is taken after both volumes, so turn the listening volume down on your speakers instead.
 
 Track changes come from the Spotify desktop app over MPRIS/D-Bus (`org.mpris.MediaPlayer2.spotify`): no Spotify API credentials or Premium needed. Check that Spotify is visible there with `playerctl -p spotify metadata`.
 
@@ -161,7 +166,8 @@ spytorec --help
 
 | Issue                        | Solution                                                            |
 |-----------------------------|---------------------------------------------------------------------|
-| No sound recorded           | Verify Spotify is routed to virtual device                         |
+| No sound recorded           | Verify Spotify is routed to virtual device (Linux: it should play on **SpytoRec** in your mixer) |
+| Other sounds in recording   | Linux: keep `virtual_sink = true`; only Spotify plays into the SpytoRec device |
 | "Device not found"          | Re-run and use the Interactive Hardware Wizard to select the correct device |
 | Beginning cut off           | Raise `preroll_seconds` in config.ini (default 5) - how much played audio is kept to open a recording with |
 | Previous track bleeding in  | Lower `capture_delay_ms` (default 600) - how long the previous track keeps draining after Spotify reports the change - or narrow `boundary_window_ms` (default 800) |
