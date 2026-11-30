@@ -5,6 +5,7 @@ import time
 import signal
 import atexit
 import argparse
+import platform
 import threading
 import logging
 import warnings
@@ -28,12 +29,13 @@ from spytorec.audio_process import (
 from spytorec.session import RecordingSession, effective_output_format, playback_lead_ms
 from spytorec.boundary import settings_from_config
 from spytorec.recording import (
-    get_final_path, finalize, watchdog_worker, BackgroundFinalizer
+    get_final_path, find_recording, next_index, finalize, watchdog_worker, BackgroundFinalizer
 )
 from spytorec.spotify.selector import get_source
 from spytorec.blocklist import load_blocklist, is_track_blocked
 from spytorec.webhooks import send_webhook
 from spytorec.hardware import discover_hardware, capture_rate
+from spytorec.linux_sink import SpotifySink
 from spytorec.ui import (
     build_dashboard, build_history_table,
     SP_GREEN, SP_GREEN_DIM, SP_GREY
@@ -66,50 +68,10 @@ def signal_handler(signum, frame):
     sys.exit(0)
 
 
-def main():
-    # Register signal handlers
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
-    atexit.register(cleanup_resources)
-
-    # Load configuration
-    cfg = load_config()
-    setup_logging(cfg)
-
-    import multiprocessing
-    multiprocessing.freeze_support()
-
-    # Parse arguments
-    parser = argparse.ArgumentParser(description=f'SpytoRec v{state.SCRIPT_VERSION} - Spotify Recording Tool')
-    parser.add_argument('--ffmpeg', default='ffmpeg', help='Path to ffmpeg executable')
-    args = parser.parse_args()
-
-    # Load blocklist
-    blocklist = load_blocklist()
-    if blocklist:
-        console.print(f"[green]Loaded {len(blocklist)} blocklist rules.[/green]")
-
-    # Setup directories
-    out_dir = resolve_path(cfg['Recording'].get('output_directory', 'Recordings'))
-    naming_format = cfg['Naming'].get('naming_format', '{track_no}. {artist} - {title}')
-    requested_format = cfg['Recording'].get('output_format', 'flac')
-    output_format = effective_output_format(requested_format)
-    if requested_format.lower() == 'mp3':
-        console.print('[yellow]MP3 capture is unavailable. Saving this session as FLAC.[/yellow]')
-
-    # Validate output directory
-    try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        test_file = out_dir / ".perms_check"
-        test_file.touch()
-        test_file.unlink()
-        logging.info(f"Output directory ready: {out_dir}")
-    except Exception as e:
-        console.print(f"[bold red]Output Path Unwritable: {e}[/bold red]")
-        time.sleep(5)
-        sys.exit(1)
-
-    # Hardware initialisation
+def select_hardware(args, cfg):
+    """The capture device from config.ini, or picked in the hardware wizard.
+    Returns (name, id, sample rate, channels).
+    """
     hw_ready = cfg.get('Recording', 'ffmpeg_name', fallback='') != ''
 
     if hw_ready:
@@ -151,6 +113,112 @@ def main():
     else:
         hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
 
+    return hw_name, hw_idx, hw_sr, hw_ch
+
+
+def active_naming_format(cfg):
+    """folder_format when saving into one folder (a playlist), else naming_format."""
+    naming = cfg['Naming']
+    if naming.get('organize_by', '').strip().lower() == 'folder':
+        return naming.get('folder_format', '{index} - {artist} - {title}')
+    return naming.get('naming_format', '{track_no}. {artist} - {title}')
+
+
+def open_linux_sink(cfg):
+    """Opens SpytoRec's own audio device on Linux, or returns None when it is off.
+    Exits when it is on but cannot be set up: recording a shared output would
+    take every other sound on the desktop with it.
+    """
+    if platform.system() != 'Linux' or not cfg.getboolean('Linux', 'virtual_sink', fallback=False):
+        return None
+
+    sink = SpotifySink(
+        listen=cfg.getboolean('Linux', 'listen', fallback=True),
+        unity_gain=cfg['Recording'].getboolean('force_unity_gain', fallback=True),
+        notify=lambda message: console.print(f"[yellow]{message}[/yellow]"),
+    )
+    try:
+        sink.open()
+    except Exception as e:
+        logging.error(f"Could not set up the SpytoRec audio device: {e}")
+        console.print(f"[red]Could not set up the SpytoRec audio device: {e}[/red]")
+        console.print("Set virtual_sink = false under [Linux] in config.ini to record "
+                      "a device of your choice instead.")
+        time.sleep(5)
+        sys.exit(1)
+
+    how = "you hear it as usual" if sink.listen else "muted while recording"
+    console.print(f"[green]Recording Spotify through its own audio device "
+                  f"'{sink.description}' ({how})[/green]")
+    return sink
+
+
+def main():
+    # Register signal handlers
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    atexit.register(cleanup_resources)
+
+    # Load configuration
+    cfg = load_config()
+    setup_logging(cfg)
+
+    import multiprocessing
+    multiprocessing.freeze_support()
+
+    # Parse arguments
+    parser = argparse.ArgumentParser(description=f'SpytoRec v{state.SCRIPT_VERSION} - Spotify Recording Tool')
+    parser.add_argument('--ffmpeg', default='ffmpeg', help='Path to ffmpeg executable')
+    parser.add_argument('--folder', metavar='NAME',
+                        help='Save this session into the folder NAME (organize_by = folder), '
+                             'e.g. the playlist you are recording; not saved to config.ini')
+    args = parser.parse_args()
+
+    # Load blocklist
+    blocklist = load_blocklist()
+    if blocklist:
+        console.print(f"[green]Loaded {len(blocklist)} blocklist rules.[/green]")
+
+    # Setup directories
+    out_dir = resolve_path(cfg['Recording'].get('output_directory', 'Recordings'))
+    requested_format = cfg['Recording'].get('output_format', 'flac')
+    output_format = effective_output_format(requested_format)
+    if requested_format.lower() == 'mp3':
+        console.print('[yellow]MP3 capture is unavailable. Saving this session as FLAC.[/yellow]')
+
+    # Validate output directory
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        test_file = out_dir / ".perms_check"
+        test_file.touch()
+        test_file.unlink()
+        logging.info(f"Output directory ready: {out_dir}")
+    except Exception as e:
+        console.print(f"[bold red]Output Path Unwritable: {e}[/bold red]")
+        time.sleep(5)
+        sys.exit(1)
+
+    # Capture device: SpytoRec's own audio device on Linux, else the saved or picked one
+    linux_sink = open_linux_sink(cfg)
+    if linux_sink is not None:
+        atexit.register(linux_sink.close)
+        hw_name, hw_idx = linux_sink.device_name, linux_sink.monitor
+        setting = cfg['Recording'].get('sample_rate', 'auto')
+        if setting == 'auto' and linux_sink.rate:
+            hw_sr = linux_sink.rate
+        else:
+            hw_sr = capture_rate(setting, hw_name)
+        hw_ch = 2
+    else:
+        hw_name, hw_idx, hw_sr, hw_ch = select_hardware(args, cfg)
+
+    # After hardware selection, which may save config.ini: this stays in memory
+    if args.folder:
+        cfg['Naming']['organize_by'] = 'folder'
+        cfg['Naming']['folder'] = args.folder
+        console.print(f"[green]Saving into the folder: {args.folder}[/green]")
+    naming_format = active_naming_format(cfg)
+
     # Track source: [Source] track_source, by default the platform's own (see selector)
     try:
         source = get_source(cfg)
@@ -168,6 +236,9 @@ def main():
     watchdog_thread.start()
 
     # Main loop variables
+    uses_index = '{index}' in naming_format
+    # Highest {index} given per folder this session: a file still being saved is not on disk yet
+    last_index = {}
     current_track = None
     current_id = None
     last_error_time = 0
@@ -241,7 +312,8 @@ def main():
 
     session = RecordingSession(out_dir, {
         'mic_id': hw_idx, 'sr': sr, 'ch': ch, 'smooth_meter': smooth_meter,
-        'mic_name': hw_name, 'boundary': settings_from_config(cfg),
+        'mic_name': hw_name,
+        'boundary': settings_from_config(cfg, source.capture_delay_ms),
     }, finalizer.submit, report_failure)
 
     try:
@@ -307,8 +379,9 @@ def main():
                                 state.set_state(state.STATE_SWITCHING)
                                 session.finish_track(lead_ms)
 
-                            # Check for duplicates before starting recording
-                            _, predicted_path = get_final_path(out_dir, track, naming_format, output_format, cfg)
+                            # Check for duplicates before starting recording, under any {index}
+                            existing_path, existing_index = find_recording(
+                                out_dir, track, naming_format, output_format, cfg)
 
                             # 1. Check blocklist
                             is_blocked, block_reason = is_track_blocked(track, blocklist)
@@ -324,15 +397,25 @@ def main():
                                 continue
 
                             # 2. Check duplicate
-                            if predicted_path.exists() and not cfg['Recording'].getboolean('overwrite_existing'):
+                            if existing_path and not cfg['Recording'].getboolean('overwrite_existing'):
                                 console.print(f"[yellow]Skipping Duplicate: {track['name']} - {track['artists'][0]['name']}[/yellow]")
-                                logging.info(f"Skipping duplicate: {predicted_path.name}")
+                                logging.info(f"Skipping duplicate: {existing_path.name}")
                                 track_history.append({'name': track['name'], 'artist': track['artists'][0]['name'], 'size': 0, 'status': 'skip'})
                                 state.set_state(state.STATE_SKIPPED)
                                 current_track = track
                                 current_id = track_id
                                 state.current_track_id_ref = track_id
                                 continue
+
+                            # Number it in its folder: an overwrite keeps its old number
+                            if uses_index:
+                                folder, _ = get_final_path(out_dir, track, naming_format,
+                                                           output_format, cfg)
+                                index = existing_index or max(
+                                    last_index.get(folder, 0),
+                                    next_index(out_dir, track, naming_format, output_format, cfg) - 1) + 1
+                                last_index[folder] = max(last_index.get(folder, 0), index)
+                                track = dict(track, index=index)
 
                             # Start new recording
                             bit_depth = cfg['Recording'].get('bit_depth', '24')
@@ -460,6 +543,9 @@ def main():
             source.close()
         except Exception:
             pass
+
+        if linux_sink is not None:
+            linux_sink.close()
 
         kb.set_normal_term()
         watchdog_thread.join(timeout=2)

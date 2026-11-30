@@ -10,10 +10,12 @@ playback status changes, taken from Seeked, and run on the monotonic clock in
 between.
 
 What the Spotify client (1.2.x) does, as observed:
-- One PropertiesChanged carries the whole Metadata at a track change, before
-  the new track is audible; Position reads 0 for ~0.5-1s after it. The
-  BoundaryTracker's hold finds the real start from the gap and learns that
-  offset into capture_delay_ms.
+- One PropertiesChanged carries the whole Metadata at a track change, well
+  before the new track is audible: its audio reaches the capture 2.57-2.71s
+  later (measured), as Spotify buffers that far ahead of its output, and
+  Position reads 0 for ~0.5-1s. capture_delay_ms = auto starts the
+  BoundaryTracker from that delay (capture_delay_ms below); it then holds
+  for the gap and keeps learning.
 - Seeked also fires on its own in a track's last seconds (a clock re-sync), so
   a seek only moves the position: mpris:trackid alone decides a track change.
 - mpris:trackid is an object path, /com/spotify/track/<id>. Its last part is
@@ -59,6 +61,9 @@ _ART_PREFIX = "https://i.scdn.co/image/"
 class MprisSource(TrackSource):
     name = "Linux / Spotify (MPRIS)"
     needs_auth = False
+    # Measured: the audio of a new track reaches the capture 2.57-2.71s after
+    # its Metadata signal (Spotify buffers that much ahead of its output)
+    capture_delay_ms = 2600
 
     def __init__(self, cfg, bus_name: str = BUS_NAME):
         self.cfg = cfg

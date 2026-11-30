@@ -72,27 +72,32 @@ SpytoRec v8.1.0+ is now an installable Python package.
 
 ---
 
-### 🐧 Linux (PulseAudio)
+### 🐧 Linux (PulseAudio / PipeWire)
 
-1. Install **Python 3.8+**, `ffmpeg`, and `pavucontrol`:
+1. Install **Python 3.9+**, `ffmpeg`, and `pactl` (`pulseaudio-utils` on Debian/Ubuntu, `libpulse` on Arch; PipeWire needs `pipewire-pulse`):
    ```bash
-   sudo apt update && sudo apt install python3 ffmpeg pavucontrol python3-pip
+   sudo apt update && sudo apt install python3 ffmpeg pulseaudio-utils python3-pip
    ```
-2. Load PulseAudio null sink:
-   ```bash
-   pactl load-module module-null-sink sink_name=spytorec_sink
-   ```
-3. Set Spotify output to **Monitor of spytorec_sink** using `pavucontrol`
-4. Clone repo and install:
+2. Clone repo and install:
    ```bash
    git clone https://github.com/Danidukiyu/spytorec.git
    cd spytorec
    pip install -e .
    ```
-5. Run the tool:
+3. Run the tool:
    ```bash
    spytorec
    ```
+
+SpytoRec records Spotify through an audio device of its own, apart from every other sound on the desktop: on start it creates a sink called **SpytoRec**, moves Spotify's stream into it (and every stream Spotify opens later), and records that sink's monitor. No hardware wizard, no manual routing. You keep hearing Spotify on your current output; set `listen = false` to mute it while recording. On exit Spotify moves back and the sink is removed.
+
+```ini
+[Linux]
+virtual_sink = true   # false: pick any device in the hardware wizard instead
+listen = true         # false: Spotify is silent on your speakers while recording
+```
+
+With `force_unity_gain = true` (default) Spotify's stream and the SpytoRec sink are held at 100%: the recording is taken after both volumes, so turn the listening volume down on your speakers instead.
 
 Track changes come from the Spotify desktop app over MPRIS/D-Bus (`org.mpris.MediaPlayer2.spotify`): no Spotify API credentials or Premium needed. Check that Spotify is visible there with `playerctl -p spotify metadata`.
 
@@ -138,6 +143,7 @@ On first run, SpytoRec will launch an **Interactive Hardware Discovery Wizard** 
 ```bash
 spytorec --help
   --ffmpeg FFMPEG  Path to ffmpeg executable (default: ffmpeg in PATH)
+  --folder NAME    Save this session into the folder NAME, numbered in recording order
 ```
 
 *(Note: The legacy single-file script is still available as `SpytoRec_v8.0.0.py` in the repository root for backward compatibility.)*
@@ -145,6 +151,34 @@ spytorec --help
 ---
 
 ## 📁 Output Features
+
+### Where recordings go
+
+```ini
+[Naming]
+naming_format = {track_no}. {artist} - {title}
+organize_by = artist/album
+folder =
+folder_format = {index} - {artist} - {title}
+folder_album_artist = Various Artists
+```
+
+| `organize_by`  | Saved as                                                      |
+|----------------|---------------------------------------------------------------|
+| `artist/album` | `Artist/Album/<naming_format>` (default)                      |
+| `artist`       | `Artist/<naming_format>`                                      |
+| `folder`       | `<folder>/<folder_format>`: one folder, e.g. a playlist       |
+| `none`         | `<naming_format>` directly in the output directory            |
+
+Fields: `{artist}`, `{album}`, `{title}`, `{track_no}` (position on the album), `{year}`, and `{index}`: 01, 02, … in recording order, continuing after the highest number already in the folder. Spotify does not tell other apps which playlist is playing or where a track sits in it, so for a playlist record it in order (shuffle off) into a folder of its own:
+
+```bash
+spytorec --folder "Weihnachtslieder für Kinder"
+```
+
+gives `Weihnachtslieder für Kinder/01 - Rolf Zuckowski - In der Weihnachtsbäckerei.flac`, `02 - …`. Stopping and starting again carries on numbering. A track already in the folder is skipped whatever its number (or, with `overwrite_existing = true`, recorded again under its old number). `--folder` lasts for the session only; set `organize_by = folder` and `folder` in config.ini to keep it.
+
+Recordings in a folder are tagged as one album, so a player shows the playlist in order: album = the folder name, track number = `{index}`, album artist = `folder_album_artist` (empty: none). Artist and title stay the track's own. A release date the source cannot tell is left out rather than tagged `0000`.
 
 - Tracks saved as FLAC in the chosen directory
 - FLAC includes embedded album art
@@ -161,10 +195,11 @@ spytorec --help
 
 | Issue                        | Solution                                                            |
 |-----------------------------|---------------------------------------------------------------------|
-| No sound recorded           | Verify Spotify is routed to virtual device                         |
+| No sound recorded           | Verify Spotify is routed to virtual device (Linux: it should play on **SpytoRec** in your mixer) |
+| Other sounds in recording   | Linux: keep `virtual_sink = true`; only Spotify plays into the SpytoRec device |
 | "Device not found"          | Re-run and use the Interactive Hardware Wizard to select the correct device |
 | Beginning cut off           | Raise `preroll_seconds` in config.ini (default 5) - how much played audio is kept to open a recording with |
-| Previous track bleeding in  | Lower `capture_delay_ms` (default 600) - how long the previous track keeps draining after Spotify reports the change - or narrow `boundary_window_ms` (default 800) |
+| Previous track bleeding in  | `capture_delay_ms` is how long the previous track keeps playing after Spotify reports the change. `auto` (default) starts from the track source's delay (2600 ms over MPRIS on Linux, 600 ms elsewhere) and learns from there; set a number to override it, or narrow `boundary_window_ms` (default 800) |
 | Recording is far too quiet  | macOS: the system slider attenuates the loopback itself. SpytoRec pins it to unity gain - set `force_unity_gain = false` in config.ini to opt out |
 | Failed save                 | The recovery path is printed; keep that file for manual recovery or retry |
 | Ads in recording            | Use Spotify Premium  (eventhough Ads won't recorded in Free Subscriptions)                                              |

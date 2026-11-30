@@ -32,7 +32,7 @@ DEFAULT_CONFIG = {
         'channels': '2', 'output_format': 'flac', 'output_directory': 'Recordings',
         'auto_start': 'false', 'overwrite_existing': 'false',
         'max_retries': '3', 'retry_delay': '1', 'preroll_seconds': '5',
-        'capture_delay_ms': '600', 'boundary_window_ms': '800',
+        'capture_delay_ms': 'auto', 'boundary_window_ms': '800',
         'force_unity_gain': 'true'
     },
     'QualityDisplay': {
@@ -59,13 +59,26 @@ DEFAULT_CONFIG = {
         'show_debug_overlay': 'false', 'watchdog_enabled': 'true'
     },
     'Naming': {
+        # Fields: {artist} {album} {title} {track_no} (on the album) {year}
+        # {index} (01, 02, ... in recording order, per folder)
         'naming_format': '{track_no}. {artist} - {title}',
-        'organize_by': 'artist/album'
+        # artist/album | artist | folder (the name below) | none
+        'organize_by': 'artist/album',
+        # organize_by = folder: one folder, e.g. a playlist, named by folder_format
+        # and tagged as one album: album = folder, track number = {index}
+        'folder': '',
+        'folder_format': '{index} - {artist} - {title}',
+        'folder_album_artist': 'Various Artists'
     },
     'Webhooks': {
         'discord_url': '',
         'notify_on_track_saved': 'true',
         'notify_on_session_end': 'true'
+    },
+    'Linux': {
+        # Record Spotify through an audio device of its own, apart from every
+        # other sound; listen = false mutes it on your speakers while recording
+        'virtual_sink': 'true', 'listen': 'true'
     },
     'Source': {
         # mpris: Spotify desktop app over D-Bus (Linux); api: Spotify Web API;

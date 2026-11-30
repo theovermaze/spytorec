@@ -23,7 +23,14 @@ import itertools
 
 import numpy as np
 
-from spytorec.boundary import BLOCKSIZE, BoundaryTracker
+from spytorec.boundary import BLOCKSIZE, MAX_DELAY_MS, BoundaryTracker
+
+# Spawned, never forked: soundcard opens a PulseAudio context with its own
+# thread at import, and a child forked from a process holding one (Linux's
+# fork, or Python 3.14's forkserver, which preloads the main module and with
+# it cli.py's soundcard import) aborts in libpulse. A spawned child opens its
+# own. macOS and Windows spawn already.
+_CTX = mp.get_context("spawn")
 
 def _audio_worker(control_q: mp.Queue, meter_q: mp.Queue, event_q: mp.Queue,
                   mic_id: str, sr: int, ch: int, smooth_meter: bool,
@@ -292,12 +299,12 @@ def start_audio_process(mic_id: str, sr: int, ch: int, smooth_meter: bool = True
     if _audio_proc is not None:
         shutdown_audio_process()
 
-    _control_q = mp.Queue(maxsize=10)
-    _meter_q = mp.Queue(maxsize=5)
-    _event_q = mp.Queue(maxsize=50)
-    _status_q = mp.Queue()
+    _control_q = _CTX.Queue(maxsize=10)
+    _meter_q = _CTX.Queue(maxsize=5)
+    _event_q = _CTX.Queue(maxsize=50)
+    _status_q = _CTX.Queue()
 
-    _audio_proc = mp.Process(
+    _audio_proc = _CTX.Process(
         target=_audio_worker,
         args=(_control_q, _meter_q, _event_q, mic_id, sr, ch, smooth_meter,
               mic_name, boundary, _status_q),
@@ -313,7 +320,7 @@ def start_audio_process(mic_id: str, sr: int, ch: int, smooth_meter: bool = True
     return True
 
 
-def send_command(*cmd):
+def send_command(*cmd, timeout=5.0):
     """Send a command and wait for capture/close confirmation."""
     if _control_q is None or not is_audio_alive():
         raise AudioProcessError('Audio process is not running')
@@ -322,7 +329,7 @@ def send_command(*cmd):
         _control_q.put(('command', request_id, time.monotonic(), cmd), timeout=2.0)
     except queue.Full as e:
         raise AudioProcessError('Audio command queue is full') from e
-    _wait_status('ack', request_id)
+    _wait_status('ack', request_id, timeout=timeout)
 
 
 def start_recording(file_path, bit_depth='24', lead_ms=0.0):
@@ -338,7 +345,8 @@ def stop_recording(lead_ms=None):
     At a track change, lead_ms is the new track's elapsed playback time.
     None stops immediately (skip, error recovery, or shutdown).
     """
-    send_command("stop", lead_ms)
+    # A stop waits for the audio still on its way, up to the delay ceiling
+    send_command("stop", lead_ms, timeout=5.0 + MAX_DELAY_MS / 1000)
 
 
 def pause_recording():

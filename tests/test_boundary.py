@@ -4,7 +4,9 @@ import unittest
 
 import numpy as np
 
-from spytorec.boundary import BLOCKSIZE, BoundaryTracker
+import configparser
+
+from spytorec.boundary import BLOCKSIZE, MAX_DELAY_MS, BoundaryTracker, settings_from_config
 
 
 SR = 48000
@@ -241,13 +243,76 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(self.tracker.capture_delay_ms, before)
 
     def test_a_gap_past_the_ceiling_does_not_walk_the_estimate_up(self):
-        self.tracker = BoundaryTracker(SR, capture_delay_ms=1900)
+        self.tracker = BoundaryTracker(SR, capture_delay_ms=3900)
         self._fill(40, level=0.4)
-        self.tracker.begin(1000)                      # boundary predicted ~900ms out
+        self.tracker.begin(1000)                      # boundary predicted ~2.9s out
 
-        self._feed_held([0.4] * 65 + [0.0] * 5 + [0.5] * 4)
+        self._feed_held([0.4] * 145 + [0.0] * 5 + [0.5] * 4)   # found at ~4.2s
 
-        self.assertLessEqual(self.tracker.capture_delay_ms, 1900)
+        self.assertLessEqual(self.tracker.capture_delay_ms, 3900)
+
+    def test_a_late_start_after_silence_is_learned_up_to_the_ceiling(self):
+        """Spotify resumed from a pause: its audio arrives ~2.3s after the report."""
+        for _ in range(3):
+            self._fill(40, level=0.0)
+            self.tracker.begin(0)
+            self._feed_held([0.0] * 108 + [0.5] * 4)
+            self.tracker.end()
+
+        self.assertGreater(self.tracker.capture_delay_ms, 2000)
+
+    # --- Spotify over MPRIS: the change is reported ~2.6s ahead of its audio --
+
+    def test_a_change_reported_far_ahead_of_its_audio_is_cut_at_the_gap(self):
+        self.tracker = BoundaryTracker(SR, preroll_seconds=5.0,
+                                       capture_delay_ms=2600, boundary_window_ms=800)
+        self._fill(40, level=0.4)
+        opening, holding = self.tracker.begin(20 * BLOCK_MS + 2600)
+        self.assertFalse(holding)
+        old = opening + self._push([0.4] * 200)
+
+        # Reported 20ms in; the audio process drains what is still on its way
+        lead = 20
+        drain = round((self.tracker.capture_delay_ms - lead) / BLOCK_MS)
+        still_old, gap = round(2000 / BLOCK_MS), 19        # the old track plays 2s on
+        new = drain - still_old - gap
+        old += self._push([0.4] * still_old + [0.0] * gap + [0.8] * new)
+        old += self.tracker.end(lead + drain * BLOCK_MS)
+
+        self.assertEqual(len(old), 20 + 200 + still_old + gap, 'lost or gained audio at the end')
+        self.assertLess(max(np.max(b) for b in old), 0.8, 'kept the next track')
+
+        opening, holding = self.tracker.begin(lead + drain * BLOCK_MS + 5)
+        self.assertFalse(holding)
+        self.assertEqual(len(opening), new)
+        self.assertTrue(all(np.max(b) == np.float32(0.8) for b in opening), 'opened on the old track')
+
+
+class SettingsFromConfigTest(unittest.TestCase):
+
+    def settings(self, delay, source_delay=600):
+        cfg = configparser.ConfigParser()
+        cfg['Recording'] = {'capture_delay_ms': delay}
+        return settings_from_config(cfg, source_delay)
+
+    def test_auto_starts_from_the_source(self):
+        self.assertEqual(self.settings('auto', 2600)['capture_delay_ms'], 2600)
+        self.assertEqual(self.settings(' AUTO ', 600)['capture_delay_ms'], 600)
+
+    def test_a_number_overrides_the_source(self):
+        self.assertEqual(self.settings('1200', 2600)['capture_delay_ms'], 1200)
+
+    def test_nonsense_falls_back_to_the_source(self):
+        self.assertEqual(self.settings('soon', 2600)['capture_delay_ms'], 2600)
+
+    def test_the_ceiling_holds(self):
+        self.assertEqual(self.settings('9000')['capture_delay_ms'], MAX_DELAY_MS)
+        self.assertEqual(self.settings('auto', 9000)['capture_delay_ms'], MAX_DELAY_MS)
+
+    def test_a_missing_key_means_auto(self):
+        cfg = configparser.ConfigParser()
+        cfg['Recording'] = {}
+        self.assertEqual(settings_from_config(cfg, 2600)['capture_delay_ms'], 2600)
 
 
 if __name__ == '__main__':

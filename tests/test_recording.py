@@ -88,3 +88,55 @@ class FinalizeTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(FLAC(saved)['title'], ['Song'])
         self.assertEqual(sf.info(saved).frames, 24000)
+
+    def test_a_saved_recording_keeps_the_recording_permissions(self):
+        for mode in (0o644, 0o640):
+            sf.write(self.path, np.random.default_rng(0).uniform(-0.5, 0.5, (24000, 2)),
+                     48000, subtype='PCM_24')
+            self.path.chmod(mode)
+            result = finalize(self.path, self.root, TRACK, f'{{title}} {mode:o}', 'flac', self.cfg)
+            saved = self.root / 'Artist' / 'Album' / result['path']
+            self.assertEqual(saved.stat().st_mode & 0o777, mode)
+
+    # --- tags ------------------------------------------------------------
+
+    def tags(self, track=TRACK, fmt='{title}'):
+        result = finalize(self.path, self.root, track, fmt, 'flac', self.cfg)
+        self.assertTrue(result['ok'])
+        return FLAC(next(self.root.rglob(result['path'])))
+
+    def test_a_track_keeps_its_own_album(self):
+        tags = self.tags()
+        self.assertEqual(tags['album'], ['Album'])
+        self.assertEqual(tags['tracknumber'], ['01'])
+        self.assertEqual(tags['date'], ['2024'])
+        self.assertNotIn('albumartist', tags)
+
+    def test_a_folder_is_tagged_as_one_album_in_recording_order(self):
+        self.cfg['Naming']['organize_by'] = 'folder'
+        self.cfg['Naming']['folder'] = 'Weihnachtslieder für Kinder. Vol. 1'
+        tags = self.tags(dict(TRACK, index=7), '{index} - {title}')
+        self.assertEqual(tags['album'], ['Weihnachtslieder für Kinder. Vol. 1'], 'the tag keeps the dots')
+        self.assertEqual(tags['tracknumber'], ['07'])
+        self.assertEqual(tags['albumartist'], ['Various Artists'])
+        self.assertEqual(tags['artist'], ['Artist'])
+
+    def test_the_folder_album_artist_can_be_set_or_left_out(self):
+        self.cfg['Naming']['organize_by'] = 'folder'
+        self.cfg['Naming']['folder'] = 'Advent'
+        self.cfg['Naming']['folder_album_artist'] = 'Familie'
+        self.assertEqual(self.tags(dict(TRACK, index=1))['albumartist'], ['Familie'])
+
+    def test_no_folder_album_artist_writes_none(self):
+        self.cfg['Naming']['organize_by'] = 'folder'
+        self.cfg['Naming']['folder'] = 'Advent'
+        self.cfg['Naming']['folder_album_artist'] = ''
+        self.assertNotIn('albumartist', self.tags(dict(TRACK, index=1)))
+
+    def test_folder_mode_without_a_name_keeps_the_track_album(self):
+        self.cfg['Naming']['organize_by'] = 'folder'
+        self.assertEqual(self.tags()['album'], ['Album'])
+
+    def test_an_unknown_year_is_left_out(self):
+        track = dict(TRACK, album=dict(TRACK['album'], release_date='0000'))
+        self.assertNotIn('date', self.tags(track))

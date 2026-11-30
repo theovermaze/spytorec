@@ -32,6 +32,8 @@ class CliLifecycleTests(unittest.TestCase):
         self.enterContext(mock.patch.object(cli, 'setup_logging'))
         self.enterContext(mock.patch.object(cli, 'load_blocklist', return_value=[]))
         self.enterContext(mock.patch.object(cli, 'discover_hardware', return_value=('Fake', 'fake', 48000, 2)))
+        # Never the real audio server: the defaults turn the own device on under Linux
+        self.enterContext(mock.patch.object(cli, 'open_linux_sink', return_value=None))
         self.enterContext(mock.patch.object(cli, 'get_source', return_value=source))
         self.enterContext(mock.patch.object(cli, 'KBHit', return_value=keyboard))
         self.enterContext(mock.patch.object(cli, 'send_webhook'))
@@ -62,6 +64,7 @@ class CliLifecycleTests(unittest.TestCase):
         """A track source serving `playbacks` in turn, then stopping the session."""
         source = mock.Mock()
         source.name = 'Test source'
+        source.capture_delay_ms = 600
         feed = iter(playbacks)
         def poll():
             try:
@@ -83,6 +86,7 @@ class CliLifecycleTests(unittest.TestCase):
             tracks = [TRACK, dict(TRACK, id='two', name='Second')]
             source = mock.Mock()
             source.name = 'Test source'
+            source.capture_delay_ms = 600
             saved_first = threading.Event()
             playback = iter([
                 {'is_playing': True, 'item': track, 'progress_ms': 1000}
@@ -184,3 +188,171 @@ class CliLifecycleTests(unittest.TestCase):
             mocks['pause'].assert_called_once_with()
             mocks['stop'].assert_called_once_with(0)
             self.assertEqual(len(list(root.rglob('*.flac'))), 1)
+
+    # --- SpytoRec's own Linux audio device replaces the hardware wizard -----
+
+    def test_the_own_device_is_recorded_and_removed_at_the_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            sink = mock.Mock(device_name='Monitor of SpytoRec', monitor='spytorec.monitor', rate=48000)
+            source = self._source([{'is_playing': True, 'item': TRACK, 'progress_ms': 1000}])
+            mocks = self._patch_cli(cfg, source, io.StringIO())
+            self.enterContext(mock.patch.object(cli, 'open_linux_sink', return_value=sink))
+            wizard = self.enterContext(mock.patch.object(cli, 'select_hardware'))
+
+            cli.main()
+
+            wizard.assert_not_called()
+            settings = mocks['pipeline'].call_args.kwargs
+            self.assertEqual((settings['mic_id'], settings['mic_name'], settings['sr'], settings['ch']),
+                             ('spytorec.monitor', 'Monitor of SpytoRec', 48000, 2))
+            sink.close.assert_called()
+            self.assertEqual(len(list(root.rglob('*.flac'))), 1)
+
+    def test_the_source_delay_reaches_the_boundary_tracker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(Path(directory))
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Recording']['capture_delay_ms'] = 'auto'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            source = self._source([])
+            source.capture_delay_ms = 2600
+            mocks = self._patch_cli(cfg, source, io.StringIO())
+
+            cli.main()
+
+            self.assertEqual(mocks['pipeline'].call_args.kwargs['boundary']['capture_delay_ms'], 2600)
+
+    # --- a playlist into one folder, numbered in recording order -----------
+
+    def _record_playlist(self, root, tracks, argv=('--folder', 'Weihnachtslieder für Kinder'),
+                         overwrite='false', naming_format='{track_no}. {artist} - {title}'):
+        cfg = config(root)
+        cfg['Recording']['force_unity_gain'] = 'false'
+        cfg['Recording']['overwrite_existing'] = overwrite
+        cfg['Debug']['watchdog_enabled'] = 'false'
+        cfg['Naming']['naming_format'] = naming_format
+        output = io.StringIO()
+        source = self._source([{'is_playing': True, 'item': t, 'progress_ms': 0} for t in tracks])
+        self._patch_cli(cfg, source, output)
+        with mock.patch('sys.argv', ['spytorec', *argv]):
+            cli.main()
+        return cfg, output.getvalue()
+
+    def test_a_playlist_is_numbered_on_from_what_the_folder_holds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '04 - Someone - Earlier.flac').write_bytes(b'')
+            tracks = [TRACK, dict(TRACK, id='two', name='Second'), dict(TRACK, id='three', name='Third')]
+
+            cfg, _ = self._record_playlist(root, tracks)
+
+            self.assertEqual(sorted(p.name for p in folder.glob('*.flac')), [
+                '04 - Someone - Earlier.flac', '05 - Artist - Song.flac',
+                '06 - Artist - Second.flac', '07 - Artist - Third.flac'])
+            self.assertEqual(FLAC(folder / '06 - Artist - Second.flac')['title'], ['Second'])
+            self.assertEqual(cfg['Naming']['organize_by'], 'folder')
+
+    def test_a_track_already_in_the_folder_is_skipped_under_any_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '02 - Artist - Song.flac').write_bytes(b'')
+
+            _, output = self._record_playlist(root, [TRACK, dict(TRACK, id='two', name='Second')])
+
+            self.assertIn('Skipping Duplicate', output)
+            self.assertEqual(sorted(p.name for p in folder.glob('*.flac')),
+                             ['02 - Artist - Song.flac', '03 - Artist - Second.flac'])
+
+    def test_an_overwritten_track_keeps_its_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '02 - Artist - Song.flac').write_bytes(b'')
+            (folder / '09 - Artist - Later.flac').write_bytes(b'')
+
+            self._record_playlist(root, [TRACK], overwrite='true')
+
+            self.assertGreater((folder / '02 - Artist - Song.flac').stat().st_size, 0)
+            self.assertFalse((folder / '10 - Artist - Song.flac').exists())
+
+    def test_without_folder_the_config_decides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._record_playlist(root, [TRACK], argv=(), naming_format='{index} - {artist} - {title}')
+            self.assertTrue((root / 'Artist' / 'Album' / '01 - Artist - Song.flac').exists())
+
+    def test_a_folder_in_config_uses_folder_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Naming']['organize_by'] = 'folder'
+            cfg['Naming']['folder'] = 'Advent'
+            cfg['Naming']['folder_format'] = '{index}. {title}'
+            self.assertEqual(cli.active_naming_format(cfg), '{index}. {title}')
+            cfg['Naming']['organize_by'] = 'artist/album'
+            self.assertEqual(cli.active_naming_format(cfg), cfg['Naming']['naming_format'])
+
+    def test_an_explicit_sample_rate_wins_over_the_device_rate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = config(Path(directory))
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Recording']['sample_rate'] = '44100'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            sink = mock.Mock(device_name='Monitor of SpytoRec', monitor='spytorec.monitor', rate=48000)
+            mocks = self._patch_cli(cfg, self._source([]), io.StringIO())
+            self.enterContext(mock.patch.object(cli, 'open_linux_sink', return_value=sink))
+
+            cli.main()
+
+            self.assertEqual(mocks['pipeline'].call_args.kwargs['sr'], 44100)
+
+
+class OpenLinuxSinkTests(unittest.TestCase):
+
+    def cfg(self, virtual_sink='true', listen='true', unity='true'):
+        import configparser
+        cfg = configparser.ConfigParser()
+        cfg['Linux'] = {'virtual_sink': virtual_sink, 'listen': listen}
+        cfg['Recording'] = {'force_unity_gain': unity}
+        return cfg
+
+    def test_off_on_other_platforms(self):
+        with mock.patch.object(cli.platform, 'system', return_value='Darwin'), \
+             mock.patch.object(cli, 'SpotifySink') as sink:
+            self.assertIsNone(cli.open_linux_sink(self.cfg()))
+        sink.assert_not_called()
+
+    def test_off_when_disabled(self):
+        with mock.patch.object(cli.platform, 'system', return_value='Linux'), \
+             mock.patch.object(cli, 'SpotifySink') as sink:
+            self.assertIsNone(cli.open_linux_sink(self.cfg(virtual_sink='false')))
+        sink.assert_not_called()
+
+    def test_opened_with_the_configured_options(self):
+        with mock.patch.object(cli.platform, 'system', return_value='Linux'), \
+             mock.patch.object(cli, 'SpotifySink') as sink, \
+             mock.patch.object(cli, 'console'):
+            opened = cli.open_linux_sink(self.cfg(listen='false', unity='false'))
+        self.assertIs(opened, sink.return_value)
+        self.assertEqual((sink.call_args.kwargs['listen'], sink.call_args.kwargs['unity_gain']),
+                         (False, False))
+        opened.open.assert_called_once()
+
+    def test_a_device_that_cannot_be_set_up_ends_the_session(self):
+        with mock.patch.object(cli.platform, 'system', return_value='Linux'), \
+             mock.patch.object(cli, 'SpotifySink') as sink, \
+             mock.patch.object(cli, 'console'), \
+             mock.patch.object(cli.time, 'sleep'), \
+             self.assertLogs(level='ERROR'):
+            sink.return_value.open.side_effect = RuntimeError('pactl not found')
+            with self.assertRaises(SystemExit):
+                cli.open_linux_sink(self.cfg())

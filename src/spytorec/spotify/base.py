@@ -38,6 +38,10 @@ class TrackSource(ABC):
     #: True when the engine must run the Spotify OAuth flow before use.
     needs_auth = False
 
+    #: How far, in ms, the captured audio typically trails what the source
+    #: reports at a track change; where ``capture_delay_ms = auto`` starts.
+    capture_delay_ms = 600
+
     def connect(self) -> None:
         """Perform any one-time setup. Raise on unrecoverable failure."""
 
