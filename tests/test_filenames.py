@@ -10,7 +10,7 @@ import soundfile
 
 from spytorec import recording
 from spytorec.recording import fit_path, get_final_path, finalize
-from spytorec.utils import clean_filename, unreserved
+from spytorec.utils import clean_field, clean_filename, unreserved
 
 
 def track(artist='Artist', album='Album', title='Title'):
@@ -50,6 +50,26 @@ class CleanFilenameTests(unittest.TestCase):
 
     def test_a_cut_leaves_no_trailing_dot(self):
         self.assertEqual(clean_filename('A' * 199 + '. B'), 'A' * 199)
+
+
+class CleanFieldTests(unittest.TestCase):
+
+    def test_dots_and_colons_become_dashes(self):
+        self.assertEqual(clean_field('Kapitel 1.1'), 'Kapitel 1-1')
+        self.assertEqual(clean_field('Teil 2: Ende'), 'Teil 2- Ende')
+        self.assertEqual(clean_field('Dr. Who...'), 'Dr- Who---')
+
+    def test_other_illegal_characters_are_still_stripped(self):
+        self.assertEqual(clean_field('A/B?C*'), 'ABC')
+
+    def test_empty_values_fall_back(self):
+        self.assertEqual(clean_field(''), 'unknown')
+        self.assertEqual(clean_field(None), 'unknown')
+
+    def test_title_and_folders_are_cleaned_but_the_format_keeps_its_dot(self):
+        _, path = get_final_path(Path('/Music'), track('Mr. X', 'Vol. 2: Live', 'Kapitel 1.1'),
+                                 '{track_no}. {artist} - {title}', 'flac', config())
+        self.assertEqual(path, Path('/Music/Mr- X/Vol- 2- Live/04. Mr- X - Kapitel 1-1.flac'))
 
 
 class FitPathTests(unittest.TestCase):

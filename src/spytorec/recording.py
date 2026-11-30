@@ -14,7 +14,7 @@ from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, TIT2, TPE1, TALB, TYER, TRCK, APIC
 
 from spytorec import state
-from spytorec.utils import clean_filename, unreserved, fetch_image_bytes, sniff_image_mime
+from spytorec.utils import clean_field, clean_filename, unreserved, fetch_image_bytes, sniff_image_mime
 
 # Windows' limit on a path
 _MAX_PATH = 259
@@ -49,9 +49,9 @@ def get_final_path(out_dir: Path, track_info: Dict, naming_format: str,
     """Generates the target directory and final path for a track based on config rules.
     Returns (target_dir, final_path).
     """
-    artist = clean_filename(track_info['artists'][0]['name'])
-    album = clean_filename(track_info['album']['name'])
-    title = clean_filename(track_info['name'])
+    artist = clean_field(track_info['artists'][0]['name'])
+    album = clean_field(track_info['album']['name'])
+    title = clean_field(track_info['name'])
     track_no = str(track_info.get('track_number', 0)).zfill(2)
     year = track_info['album'].get('release_date', '0000')[:4]
 

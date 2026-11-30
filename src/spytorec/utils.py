@@ -51,6 +51,18 @@ def clean_filename(name: str) -> str:
     return cleaned or "unknown"
 
 
+def clean_field(name: str) -> str:
+    """Cleans one metadata value (title, artist, album) for a path part.
+
+    Dots and colons become '-', so "Kapitel 1.1" or "Teil 2: Ende" never read
+    as an extension or lose their separator. Only the values are treated this
+    way; the punctuation of the naming format itself is kept.
+    """
+    if not name:
+        return clean_filename(name)
+    return clean_filename(re.sub(r'[.:]', '-', str(name)))
+
+
 # Names Windows keeps for devices
 _RESERVED_NAMES = {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$',
                    *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
