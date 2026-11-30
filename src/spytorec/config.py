@@ -67,6 +67,11 @@ DEFAULT_CONFIG = {
         'notify_on_track_saved': 'true',
         'notify_on_session_end': 'true'
     },
+    'Linux': {
+        # Record Spotify through an audio device of its own, apart from every
+        # other sound; listen = false mutes it on your speakers while recording
+        'virtual_sink': 'true', 'listen': 'true'
+    },
     'Source': {
         # mpris: Spotify desktop app over D-Bus (Linux); api: Spotify Web API;
         # auto: this platform's own source (MPRIS on Linux)

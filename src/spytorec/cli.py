@@ -5,6 +5,7 @@ import time
 import signal
 import atexit
 import argparse
+import platform
 import threading
 import logging
 import warnings
@@ -34,6 +35,7 @@ from spytorec.spotify.selector import get_source
 from spytorec.blocklist import load_blocklist, is_track_blocked
 from spytorec.webhooks import send_webhook
 from spytorec.hardware import discover_hardware, capture_rate
+from spytorec.linux_sink import SpotifySink
 from spytorec.ui import (
     build_dashboard, build_history_table,
     SP_GREEN, SP_GREEN_DIM, SP_GREY
@@ -64,6 +66,83 @@ def signal_handler(signum, frame):
     print(f"\nReceived signal {signum}, shutting down...")
     state.stop_event.set()
     sys.exit(0)
+
+
+def select_hardware(args, cfg):
+    """The capture device from config.ini, or picked in the hardware wizard.
+    Returns (name, id, sample rate, channels).
+    """
+    hw_ready = cfg.get('Recording', 'ffmpeg_name', fallback='') != ''
+
+    if hw_ready:
+        try:
+            saved_id = cfg['Recording'].get('device_id')
+            saved_name = cfg['Recording'].get('ffmpeg_name')
+            mics = sc.all_microphones(include_loopback=True)
+            if find_device(mics, saved_id, saved_name) is None:
+                console.print("[yellow]Previously saved audio device not found. Re-scanning...[/yellow]")
+                hw_ready = False
+        except Exception:
+            console.print("[yellow]Could not validate saved device. Re-scanning...[/yellow]")
+            hw_ready = False
+
+    if hw_ready:
+        console.print("[yellow]Found existing config. Press SPACE in 5s to re-scan hardware...[/yellow]")
+        start_time = time.time()
+        rescan = False
+
+        kb = KBHit()
+        kb.set_cbreak()
+        try:
+            while time.time() - start_time < 5:
+                if kb.kbhit():
+                    if kb.getch() == ' ':
+                        rescan = True
+                        break
+                time.sleep(0.1)
+        finally:
+            kb.set_normal_term()
+
+        if rescan:
+            hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
+        else:
+            hw_name = cfg['Recording'].get('ffmpeg_name')
+            hw_idx = cfg['Recording'].get('device_id')
+            hw_sr = capture_rate(cfg['Recording'].get('sample_rate'), hw_name)
+            hw_ch = int(cfg['Recording'].get('channels'))
+    else:
+        hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
+
+    return hw_name, hw_idx, hw_sr, hw_ch
+
+
+def open_linux_sink(cfg):
+    """Opens SpytoRec's own audio device on Linux, or returns None when it is off.
+    Exits when it is on but cannot be set up: recording a shared output would
+    take every other sound on the desktop with it.
+    """
+    if platform.system() != 'Linux' or not cfg.getboolean('Linux', 'virtual_sink', fallback=False):
+        return None
+
+    sink = SpotifySink(
+        listen=cfg.getboolean('Linux', 'listen', fallback=True),
+        unity_gain=cfg['Recording'].getboolean('force_unity_gain', fallback=True),
+        notify=lambda message: console.print(f"[yellow]{message}[/yellow]"),
+    )
+    try:
+        sink.open()
+    except Exception as e:
+        logging.error(f"Could not set up the SpytoRec audio device: {e}")
+        console.print(f"[red]Could not set up the SpytoRec audio device: {e}[/red]")
+        console.print("Set virtual_sink = false under [Linux] in config.ini to record "
+                      "a device of your choice instead.")
+        time.sleep(5)
+        sys.exit(1)
+
+    how = "you hear it as usual" if sink.listen else "muted while recording"
+    console.print(f"[green]Recording Spotify through its own audio device "
+                  f"'{sink.description}' ({how})[/green]")
+    return sink
 
 
 def main():
@@ -109,47 +188,19 @@ def main():
         time.sleep(5)
         sys.exit(1)
 
-    # Hardware initialisation
-    hw_ready = cfg.get('Recording', 'ffmpeg_name', fallback='') != ''
-
-    if hw_ready:
-        try:
-            saved_id = cfg['Recording'].get('device_id')
-            saved_name = cfg['Recording'].get('ffmpeg_name')
-            mics = sc.all_microphones(include_loopback=True)
-            if find_device(mics, saved_id, saved_name) is None:
-                console.print("[yellow]Previously saved audio device not found. Re-scanning...[/yellow]")
-                hw_ready = False
-        except Exception:
-            console.print("[yellow]Could not validate saved device. Re-scanning...[/yellow]")
-            hw_ready = False
-
-    if hw_ready:
-        console.print("[yellow]Found existing config. Press SPACE in 5s to re-scan hardware...[/yellow]")
-        start_time = time.time()
-        rescan = False
-
-        kb = KBHit()
-        kb.set_cbreak()
-        try:
-            while time.time() - start_time < 5:
-                if kb.kbhit():
-                    if kb.getch() == ' ':
-                        rescan = True
-                        break
-                time.sleep(0.1)
-        finally:
-            kb.set_normal_term()
-
-        if rescan:
-            hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
+    # Capture device: SpytoRec's own audio device on Linux, else the saved or picked one
+    linux_sink = open_linux_sink(cfg)
+    if linux_sink is not None:
+        atexit.register(linux_sink.close)
+        hw_name, hw_idx = linux_sink.device_name, linux_sink.monitor
+        setting = cfg['Recording'].get('sample_rate', 'auto')
+        if setting == 'auto' and linux_sink.rate:
+            hw_sr = linux_sink.rate
         else:
-            hw_name = cfg['Recording'].get('ffmpeg_name')
-            hw_idx = cfg['Recording'].get('device_id')
-            hw_sr = capture_rate(cfg['Recording'].get('sample_rate'), hw_name)
-            hw_ch = int(cfg['Recording'].get('channels'))
+            hw_sr = capture_rate(setting, hw_name)
+        hw_ch = 2
     else:
-        hw_name, hw_idx, hw_sr, hw_ch = discover_hardware(args.ffmpeg, cfg)
+        hw_name, hw_idx, hw_sr, hw_ch = select_hardware(args, cfg)
 
     # Track source: [Source] track_source, by default the platform's own (see selector)
     try:
@@ -460,6 +511,9 @@ def main():
             source.close()
         except Exception:
             pass
+
+        if linux_sink is not None:
+            linux_sink.close()
 
         kb.set_normal_term()
         watchdog_thread.join(timeout=2)
