@@ -29,7 +29,7 @@ from spytorec.audio_process import (
 from spytorec.session import RecordingSession, effective_output_format, playback_lead_ms
 from spytorec.boundary import settings_from_config
 from spytorec.recording import (
-    get_final_path, finalize, watchdog_worker, BackgroundFinalizer
+    get_final_path, find_recording, next_index, finalize, watchdog_worker, BackgroundFinalizer
 )
 from spytorec.spotify.selector import get_source
 from spytorec.blocklist import load_blocklist, is_track_blocked
@@ -116,6 +116,14 @@ def select_hardware(args, cfg):
     return hw_name, hw_idx, hw_sr, hw_ch
 
 
+def active_naming_format(cfg):
+    """folder_format when saving into one folder (a playlist), else naming_format."""
+    naming = cfg['Naming']
+    if naming.get('organize_by', '').strip().lower() == 'folder':
+        return naming.get('folder_format', '{index} - {artist} - {title}')
+    return naming.get('naming_format', '{track_no}. {artist} - {title}')
+
+
 def open_linux_sink(cfg):
     """Opens SpytoRec's own audio device on Linux, or returns None when it is off.
     Exits when it is on but cannot be set up: recording a shared output would
@@ -161,6 +169,9 @@ def main():
     # Parse arguments
     parser = argparse.ArgumentParser(description=f'SpytoRec v{state.SCRIPT_VERSION} - Spotify Recording Tool')
     parser.add_argument('--ffmpeg', default='ffmpeg', help='Path to ffmpeg executable')
+    parser.add_argument('--folder', metavar='NAME',
+                        help='Save this session into the folder NAME (organize_by = folder), '
+                             'e.g. the playlist you are recording; not saved to config.ini')
     args = parser.parse_args()
 
     # Load blocklist
@@ -170,7 +181,6 @@ def main():
 
     # Setup directories
     out_dir = resolve_path(cfg['Recording'].get('output_directory', 'Recordings'))
-    naming_format = cfg['Naming'].get('naming_format', '{track_no}. {artist} - {title}')
     requested_format = cfg['Recording'].get('output_format', 'flac')
     output_format = effective_output_format(requested_format)
     if requested_format.lower() == 'mp3':
@@ -202,6 +212,13 @@ def main():
     else:
         hw_name, hw_idx, hw_sr, hw_ch = select_hardware(args, cfg)
 
+    # After hardware selection, which may save config.ini: this stays in memory
+    if args.folder:
+        cfg['Naming']['organize_by'] = 'folder'
+        cfg['Naming']['folder'] = args.folder
+        console.print(f"[green]Saving into the folder: {args.folder}[/green]")
+    naming_format = active_naming_format(cfg)
+
     # Track source: [Source] track_source, by default the platform's own (see selector)
     try:
         source = get_source(cfg)
@@ -219,6 +236,9 @@ def main():
     watchdog_thread.start()
 
     # Main loop variables
+    uses_index = '{index}' in naming_format
+    # Highest {index} given per folder this session: a file still being saved is not on disk yet
+    last_index = {}
     current_track = None
     current_id = None
     last_error_time = 0
@@ -359,8 +379,9 @@ def main():
                                 state.set_state(state.STATE_SWITCHING)
                                 session.finish_track(lead_ms)
 
-                            # Check for duplicates before starting recording
-                            _, predicted_path = get_final_path(out_dir, track, naming_format, output_format, cfg)
+                            # Check for duplicates before starting recording, under any {index}
+                            existing_path, existing_index = find_recording(
+                                out_dir, track, naming_format, output_format, cfg)
 
                             # 1. Check blocklist
                             is_blocked, block_reason = is_track_blocked(track, blocklist)
@@ -376,15 +397,25 @@ def main():
                                 continue
 
                             # 2. Check duplicate
-                            if predicted_path.exists() and not cfg['Recording'].getboolean('overwrite_existing'):
+                            if existing_path and not cfg['Recording'].getboolean('overwrite_existing'):
                                 console.print(f"[yellow]Skipping Duplicate: {track['name']} - {track['artists'][0]['name']}[/yellow]")
-                                logging.info(f"Skipping duplicate: {predicted_path.name}")
+                                logging.info(f"Skipping duplicate: {existing_path.name}")
                                 track_history.append({'name': track['name'], 'artist': track['artists'][0]['name'], 'size': 0, 'status': 'skip'})
                                 state.set_state(state.STATE_SKIPPED)
                                 current_track = track
                                 current_id = track_id
                                 state.current_track_id_ref = track_id
                                 continue
+
+                            # Number it in its folder: an overwrite keeps its old number
+                            if uses_index:
+                                folder, _ = get_final_path(out_dir, track, naming_format,
+                                                           output_format, cfg)
+                                index = existing_index or max(
+                                    last_index.get(folder, 0),
+                                    next_index(out_dir, track, naming_format, output_format, cfg) - 1) + 1
+                                last_index[folder] = max(last_index.get(folder, 0), index)
+                                track = dict(track, index=index)
 
                             # Start new recording
                             bit_depth = cfg['Recording'].get('bit_depth', '24')

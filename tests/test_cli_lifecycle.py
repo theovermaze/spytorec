@@ -226,6 +226,81 @@ class CliLifecycleTests(unittest.TestCase):
 
             self.assertEqual(mocks['pipeline'].call_args.kwargs['boundary']['capture_delay_ms'], 2600)
 
+    # --- a playlist into one folder, numbered in recording order -----------
+
+    def _record_playlist(self, root, tracks, argv=('--folder', 'Weihnachtslieder für Kinder'),
+                         overwrite='false', naming_format='{track_no}. {artist} - {title}'):
+        cfg = config(root)
+        cfg['Recording']['force_unity_gain'] = 'false'
+        cfg['Recording']['overwrite_existing'] = overwrite
+        cfg['Debug']['watchdog_enabled'] = 'false'
+        cfg['Naming']['naming_format'] = naming_format
+        output = io.StringIO()
+        source = self._source([{'is_playing': True, 'item': t, 'progress_ms': 0} for t in tracks])
+        self._patch_cli(cfg, source, output)
+        with mock.patch('sys.argv', ['spytorec', *argv]):
+            cli.main()
+        return cfg, output.getvalue()
+
+    def test_a_playlist_is_numbered_on_from_what_the_folder_holds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '04 - Someone - Earlier.flac').write_bytes(b'')
+            tracks = [TRACK, dict(TRACK, id='two', name='Second'), dict(TRACK, id='three', name='Third')]
+
+            cfg, _ = self._record_playlist(root, tracks)
+
+            self.assertEqual(sorted(p.name for p in folder.glob('*.flac')), [
+                '04 - Someone - Earlier.flac', '05 - Artist - Song.flac',
+                '06 - Artist - Second.flac', '07 - Artist - Third.flac'])
+            self.assertEqual(FLAC(folder / '06 - Artist - Second.flac')['title'], ['Second'])
+            self.assertEqual(cfg['Naming']['organize_by'], 'folder')
+
+    def test_a_track_already_in_the_folder_is_skipped_under_any_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '02 - Artist - Song.flac').write_bytes(b'')
+
+            _, output = self._record_playlist(root, [TRACK, dict(TRACK, id='two', name='Second')])
+
+            self.assertIn('Skipping Duplicate', output)
+            self.assertEqual(sorted(p.name for p in folder.glob('*.flac')),
+                             ['02 - Artist - Song.flac', '03 - Artist - Second.flac'])
+
+    def test_an_overwritten_track_keeps_its_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            (folder / '02 - Artist - Song.flac').write_bytes(b'')
+            (folder / '09 - Artist - Later.flac').write_bytes(b'')
+
+            self._record_playlist(root, [TRACK], overwrite='true')
+
+            self.assertGreater((folder / '02 - Artist - Song.flac').stat().st_size, 0)
+            self.assertFalse((folder / '10 - Artist - Song.flac').exists())
+
+    def test_without_folder_the_config_decides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._record_playlist(root, [TRACK], argv=(), naming_format='{index} - {artist} - {title}')
+            self.assertTrue((root / 'Artist' / 'Album' / '01 - Artist - Song.flac').exists())
+
+    def test_a_folder_in_config_uses_folder_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Naming']['organize_by'] = 'folder'
+            cfg['Naming']['folder'] = 'Advent'
+            cfg['Naming']['folder_format'] = '{index}. {title}'
+            self.assertEqual(cli.active_naming_format(cfg), '{index}. {title}')
+            cfg['Naming']['organize_by'] = 'artist/album'
+            self.assertEqual(cli.active_naming_format(cfg), cfg['Naming']['naming_format'])
+
     def test_an_explicit_sample_rate_wins_over_the_device_rate(self):
         with tempfile.TemporaryDirectory() as directory:
             cfg = config(Path(directory))

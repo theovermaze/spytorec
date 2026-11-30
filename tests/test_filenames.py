@@ -9,7 +9,7 @@ from unittest import mock
 import soundfile
 
 from spytorec import recording
-from spytorec.recording import fit_path, get_final_path, finalize
+from spytorec.recording import fit_path, get_final_path, finalize, find_recording, next_index
 from spytorec.utils import clean_field, clean_filename, unreserved
 
 
@@ -70,6 +70,86 @@ class CleanFieldTests(unittest.TestCase):
         _, path = get_final_path(Path('/Music'), track('Mr. X', 'Vol. 2: Live', 'Kapitel 1.1'),
                                  '{track_no}. {artist} - {title}', 'flac', config())
         self.assertEqual(path, Path('/Music/Mr- X/Vol- 2- Live/04. Mr- X - Kapitel 1-1.flac'))
+
+
+class FolderAndIndexTests(unittest.TestCase):
+    """organize_by = folder and the {index} field, for recording a playlist."""
+
+    FORMAT = '{index} - {artist} - {title}'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def cfg(self, folder='Weihnachtslieder für Kinder'):
+        cfg = config('folder')
+        cfg['Naming']['folder'] = folder
+        return cfg
+
+    def save(self, name):
+        path = self.root / 'Weihnachtslieder für Kinder' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'')
+        return path
+
+    def test_a_folder_holds_the_numbered_tracks(self):
+        song = dict(track('Rolf Zuckowski', 'In der Weihnachtsbäckerei', 'In der Weihnachtsbäckerei'), index=3)
+        _, path = get_final_path(self.root, song, self.FORMAT, 'flac', self.cfg())
+        self.assertEqual(path, self.root / 'Weihnachtslieder für Kinder'
+                         / '03 - Rolf Zuckowski - In der Weihnachtsbäckerei.flac')
+
+    def test_the_folder_name_is_cleaned_like_a_title(self):
+        _, path = get_final_path(self.root, track(), self.FORMAT, 'flac', self.cfg('Vol. 2: Advent'))
+        self.assertEqual(path.parent.name, 'Vol- 2- Advent')
+
+    def test_no_folder_name_saves_into_the_output_directory(self):
+        _, path = get_final_path(self.root, track(), self.FORMAT, 'flac', self.cfg(''))
+        self.assertEqual(path.parent, self.root)
+
+    def test_numbering_starts_at_one(self):
+        self.assertEqual(next_index(self.root, track(), self.FORMAT, 'flac', self.cfg()), 1)
+
+    def test_numbering_continues_after_the_highest_number_there(self):
+        self.save('01 - A - One.flac')
+        self.save('07 - B - Seven.flac')
+        self.save('03 - C - Three_1764000000.flac')   # a clash copy still counts
+        self.save('99 - not a recording.txt')
+        self.save('Notes.flac')
+        self.assertEqual(next_index(self.root, track(), self.FORMAT, 'flac', self.cfg()), 8)
+
+    def test_numbering_past_99_keeps_counting(self):
+        self.save('104 - A - One.flac')
+        self.assertEqual(next_index(self.root, track(), self.FORMAT, 'flac', self.cfg()), 105)
+
+    def test_a_format_without_index_does_not_number(self):
+        self.assertEqual(next_index(self.root, track(), '{artist} - {title}', 'flac', self.cfg()), 0)
+
+    def test_a_recording_is_found_under_any_number(self):
+        saved = self.save('05 - Artist - Title.flac')
+        self.assertEqual(find_recording(self.root, track(), self.FORMAT, 'flac', self.cfg()), (saved, 5))
+
+    def test_another_title_is_not_a_duplicate(self):
+        self.save('05 - Artist - Title Reprise.flac')
+        self.assertEqual(find_recording(self.root, track(), self.FORMAT, 'flac', self.cfg()), (None, None))
+
+    def test_dots_in_a_title_do_not_break_the_match(self):
+        saved = self.save('02 - Artist - Kapitel 1-1.flac')
+        found, index = find_recording(self.root, track(title='Kapitel 1.1'), self.FORMAT, 'flac', self.cfg())
+        self.assertEqual((found, index), (saved, 2))
+
+    def test_without_index_the_exact_path_decides(self):
+        cfg = config('artist/album')
+        self.assertEqual(find_recording(self.root, track(), '{artist} - {title}', 'flac', cfg), (None, None))
+        _, path = get_final_path(self.root, track(), '{artist} - {title}', 'flac', cfg)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'')
+        self.assertEqual(find_recording(self.root, track(), '{artist} - {title}', 'flac', cfg), (path, None))
+
+    def test_an_unknown_field_falls_back(self):
+        with self.assertLogs(level='WARNING'):
+            _, path = get_final_path(self.root, track(), '{playlist} - {title}', 'flac', self.cfg())
+        self.assertEqual(path.name, '04. Artist - Title.flac')
 
 
 class FitPathTests(unittest.TestCase):

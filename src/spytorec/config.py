@@ -59,8 +59,14 @@ DEFAULT_CONFIG = {
         'show_debug_overlay': 'false', 'watchdog_enabled': 'true'
     },
     'Naming': {
+        # Fields: {artist} {album} {title} {track_no} (on the album) {year}
+        # {index} (01, 02, ... in recording order, per folder)
         'naming_format': '{track_no}. {artist} - {title}',
-        'organize_by': 'artist/album'
+        # artist/album | artist | folder (the name below) | none
+        'organize_by': 'artist/album',
+        # organize_by = folder: one folder, e.g. a playlist, named by folder_format
+        'folder': '',
+        'folder_format': '{index} - {artist} - {title}'
     },
     'Webhooks': {
         'discord_url': '',

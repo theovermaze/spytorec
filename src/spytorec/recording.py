@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import queue
 import logging
@@ -44,38 +45,47 @@ def _cut(part: str, room: int) -> str:
     return part[:max(_MIN_PART, room)].rstrip('. ')
 
 
+def _path_tags(track_info: Dict) -> Dict:
+    """The naming format's fields for one track, cleaned for a path."""
+    return {
+        'artist': clean_field(track_info['artists'][0]['name']),
+        'album': clean_field(track_info['album']['name']),
+        'title': clean_field(track_info['name']),
+        'track_no': str(track_info.get('track_number', 0)).zfill(2),
+        'year': track_info['album'].get('release_date', '0000')[:4],
+        # Position in this folder's recording order (see next_index)
+        'index': str(track_info.get('index', 0)).zfill(2),
+    }
+
+
+def _path_dirs(cfg, tags: Dict) -> list:
+    organize_by = cfg['Naming'].get('organize_by', 'none').strip().lower()
+    if organize_by == 'artist/album':
+        return [tags['artist'], tags['album']]
+    if organize_by == 'artist':
+        return [tags['artist']]
+    if organize_by == 'folder':
+        folder = cfg['Naming'].get('folder', '').strip()
+        return [clean_field(folder)] if folder else []
+    return []
+
+
+def _format_name(naming_format: str, tags: Dict) -> str:
+    try:
+        return naming_format.format(**tags)
+    except (KeyError, IndexError, ValueError) as e:
+        logging.warning(f"Unusable naming format ({e}), using fallback")
+        return f"{tags['track_no']}. {tags['artist']} - {tags['title']}"
+
+
 def get_final_path(out_dir: Path, track_info: Dict, naming_format: str,
                    output_format: str, cfg) -> tuple:
     """Generates the target directory and final path for a track based on config rules.
     Returns (target_dir, final_path).
     """
-    artist = clean_field(track_info['artists'][0]['name'])
-    album = clean_field(track_info['album']['name'])
-    title = clean_field(track_info['name'])
-    track_no = str(track_info.get('track_number', 0)).zfill(2)
-    year = track_info['album'].get('release_date', '0000')[:4]
-
-    tags = {
-        'artist': artist, 'album': album, 'title': title,
-        'track_no': track_no, 'year': year
-    }
-
-    organize_by = cfg['Naming'].get('organize_by', 'none').lower()
-    if organize_by == 'artist/album':
-        dirs = [artist, album]
-    elif organize_by == 'artist':
-        dirs = [artist]
-    else:
-        dirs = []
-
-    try:
-        final_name = naming_format.format(**tags)
-    except KeyError as e:
-        logging.warning(f"Missing tag in naming format: {e}, using fallback")
-        final_name = f"{track_no}. {artist} - {title}"
-
-    final_name = unreserved(clean_filename(final_name))
-    dirs = [unreserved(d) for d in dirs]
+    tags = _path_tags(track_info)
+    final_name = unreserved(clean_filename(_format_name(naming_format, tags)))
+    dirs = [unreserved(d) for d in _path_dirs(cfg, tags)]
     suffix = f".{output_format}"
     if _ON_WINDOWS:
         dirs, final_name = fit_path(str(out_dir), dirs, final_name, suffix)
@@ -84,6 +94,59 @@ def get_final_path(out_dir: Path, track_info: Dict, naming_format: str,
     final_path = target_dir / f"{final_name}{suffix}"
 
     return target_dir, final_path
+
+
+def _name_pattern(naming_format: str, tags: Dict, any_of: tuple):
+    """Matches the names the format gives, with {index} as any number and the
+    fields in `any_of` as anything. Group 1 is the index.
+    """
+    tokens = {key: f"SPYTOREC{key.upper()}TOKEN" for key in ('index', *any_of)}
+    name = clean_filename(_format_name(naming_format, {**tags, **tokens}))
+    pattern = re.escape(name)
+    for key, token in tokens.items():
+        escaped = re.escape(token)
+        if key == 'index':
+            # The first {index} is captured; a repeat only has to be a number
+            pattern = pattern.replace(escaped, r'(\d+)', 1).replace(escaped, r'\d+')
+        else:
+            pattern = pattern.replace(escaped, '.+?')
+    # finalize() adds `_<timestamp>` to a name already taken
+    return re.compile(rf'^{pattern}(?:_\d+)?$')
+
+
+def _indexed(target_dir: Path, pattern, output_format: str):
+    if not target_dir.is_dir():
+        return
+    for path in target_dir.glob(f'*.{output_format}'):
+        match = pattern.match(path.stem)
+        if match:
+            yield path, int(match.group(1))
+
+
+def next_index(out_dir: Path, track_info: Dict, naming_format: str,
+               output_format: str, cfg) -> int:
+    """One past the highest {index} already in the track's folder, from 1."""
+    if '{index}' not in naming_format:
+        return 0
+    target_dir, _ = get_final_path(out_dir, track_info, naming_format, output_format, cfg)
+    pattern = _name_pattern(naming_format, _path_tags(track_info),
+                            ('artist', 'album', 'title', 'track_no', 'year'))
+    return max((index for _, index in _indexed(target_dir, pattern, output_format)), default=0) + 1
+
+
+def find_recording(out_dir: Path, track_info: Dict, naming_format: str,
+                   output_format: str, cfg):
+    """An existing recording of this track, whatever {index} it was given.
+    Returns (path, index), or (None, None).
+    """
+    target_dir, final_path = get_final_path(out_dir, track_info, naming_format, output_format, cfg)
+    if '{index}' not in naming_format:
+        return (final_path, None) if final_path.exists() else (None, None)
+
+    pattern = _name_pattern(naming_format, _path_tags(track_info), ())
+    for path, index in _indexed(target_dir, pattern, output_format):
+        return path, index
+    return None, None
 
 
 def finalize(temp_file: Path, out_dir: Path, track_info: Dict,
