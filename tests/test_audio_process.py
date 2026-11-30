@@ -28,6 +28,26 @@ class FindDeviceTest(unittest.TestCase):
         self.assertIsNone(find_device(renumbered, 77, 'Soundflower'))
 
 
+class StartMethodTests(unittest.TestCase):
+    def test_the_audio_process_is_spawned_not_forked(self):
+        # A forked child inherits the parent's soundcard/PulseAudio state and
+        # aborts in libpulse (Python 3.14's forkserver forks from a preloaded
+        # main module that imports soundcard).
+        self.assertEqual(audio._CTX.get_start_method(), 'spawn')
+
+    def test_start_uses_the_spawn_context(self):
+        proc = mock.Mock(pid=1, is_alive=mock.Mock(return_value=True))
+        with mock.patch.object(audio._CTX, 'Process', return_value=proc) as process, \
+             mock.patch.object(audio, '_wait_status'), \
+             mock.patch.object(audio, 'shutdown_audio_process'):
+            audio.start_audio_process('fake', 48000, 2)
+        process.assert_called_once()
+        proc.start.assert_called_once()
+        for q in (audio._control_q, audio._meter_q, audio._event_q, audio._status_q):
+            q.close()
+        audio._audio_proc = audio._control_q = audio._meter_q = audio._event_q = audio._status_q = None
+
+
 class CommandConfirmationTests(unittest.TestCase):
     def setUp(self):
         self.control = queue.Queue()

@@ -25,6 +25,13 @@ import numpy as np
 
 from spytorec.boundary import BLOCKSIZE, BoundaryTracker
 
+# Spawned, never forked: soundcard opens a PulseAudio context with its own
+# thread at import, and a child forked from a process holding one (Linux's
+# fork, or Python 3.14's forkserver, which preloads the main module and with
+# it cli.py's soundcard import) aborts in libpulse. A spawned child opens its
+# own. macOS and Windows spawn already.
+_CTX = mp.get_context("spawn")
+
 def _audio_worker(control_q: mp.Queue, meter_q: mp.Queue, event_q: mp.Queue,
                   mic_id: str, sr: int, ch: int, smooth_meter: bool,
                   mic_name: str = None, boundary: dict = None, status_q=None):
@@ -292,12 +299,12 @@ def start_audio_process(mic_id: str, sr: int, ch: int, smooth_meter: bool = True
     if _audio_proc is not None:
         shutdown_audio_process()
 
-    _control_q = mp.Queue(maxsize=10)
-    _meter_q = mp.Queue(maxsize=5)
-    _event_q = mp.Queue(maxsize=50)
-    _status_q = mp.Queue()
+    _control_q = _CTX.Queue(maxsize=10)
+    _meter_q = _CTX.Queue(maxsize=5)
+    _event_q = _CTX.Queue(maxsize=50)
+    _status_q = _CTX.Queue()
 
-    _audio_proc = mp.Process(
+    _audio_proc = _CTX.Process(
         target=_audio_worker,
         args=(_control_q, _meter_q, _event_q, mic_id, sr, ch, smooth_meter,
               mic_name, boundary, _status_q),
