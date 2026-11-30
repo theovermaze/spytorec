@@ -32,6 +32,7 @@ class RecordingSession:
         self.report_failure = report_failure
         self.track = None
         self.path = None
+        self.paused = False
 
     def start_pipeline(self):
         audio.start_audio_process(**self.audio_settings)
@@ -46,6 +47,20 @@ class RecordingSession:
         audio.start_recording(self.path, bit_depth, lead_ms)
         state.is_recording = True
         state.watchdog_file_ref = self.path
+
+    def pause_track(self):
+        """Hold the open recording while its track is paused."""
+        if self.path is None or self.paused:
+            return
+        audio.pause_recording()
+        self.paused = True
+
+    def resume_track(self):
+        """Continue the held recording in the same file."""
+        if self.path is None or not self.paused:
+            return
+        audio.resume_recording()
+        self.paused = False
 
     def finish_track(self, lead_ms=None, discard=False):
         if self.path is None:
@@ -80,5 +95,6 @@ class RecordingSession:
 
     def _clear(self):
         self.track = self.path = None
+        self.paused = False
         state.is_recording = False
         state.watchdog_file_ref = None

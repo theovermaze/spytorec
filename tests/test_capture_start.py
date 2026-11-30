@@ -405,6 +405,35 @@ class CaptureStartTest(unittest.TestCase):
         self.assertTrue(any(kind == 'error' and 'write failed' in error
                             for kind, _, error in list(self.status.queue)))
 
+    # --- pause and resume --------------------------------------------------
+
+    def _longest_silence(self, path: Path) -> float:
+        samples, _ = sf.read(path, dtype='float32')
+        silent = np.abs(samples[:, 0]) < 1e-6
+        longest = run = 0
+        for quiet in silent:
+            run = run + 1 if quiet else 0
+            longest = max(longest, run)
+        return longest / SR
+
+    def test_a_paused_track_continues_in_the_same_file(self):
+        self._feed_blocks(_SILENCE, 0.4)
+        played = self._play(0.0, LATE_S)
+        self._start(self._reported(LATE_S))
+        played = self._play(played, 1.0)
+
+        self.control.put(("pause",))
+        played = self._play(played, 0.2)        # still on its way when the pause was sent
+        self._feed_blocks(_SILENCE, 2.0)
+        self.control.put(("resume",))
+        self._feed_blocks(_SILENCE, 0.3)        # the capture trails the resume too
+        self._play(played, 1.0)
+        out = self._stop()
+
+        self.assertAlmostEqual(self._started_at(out), 0.0, delta=0.05)
+        self.assertAlmostEqual(self._duration(out), LATE_S + 1.0 + 0.2 + 1.0, delta=0.05)
+        self.assertLess(self._longest_silence(out), 0.05, 'wrote the pause')
+
 
 if __name__ == '__main__':
     unittest.main()

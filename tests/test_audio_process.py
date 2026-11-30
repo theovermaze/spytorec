@@ -82,6 +82,17 @@ class CommandConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(AudioProcessError, 'did not confirm'):
             audio._wait_status('ack', request_id=1, timeout=0.02)
 
+    def test_pause_and_resume_wait_for_confirmation(self):
+        for send, name in [(audio.pause_recording, 'pause'), (audio.resume_recording, 'resume')]:
+            def reply():
+                _, request_id, _, cmd = self.control.get(timeout=1)
+                self.assertEqual(cmd, (name,))
+                self.status.put(('ack', request_id, None))
+            worker = threading.Thread(target=reply)
+            worker.start()
+            send()
+            worker.join(2)
+
     def test_capture_write_error_is_reported_without_a_pending_command(self):
         self.status.put(('error', None, 'write failed'))
         with self.assertRaisesRegex(AudioProcessError, 'write failed'):

@@ -292,6 +292,12 @@ def main():
                         track = playback['item']
                         track_id = track['id']
 
+                        # Resumed on the paused recording's own track: same file
+                        if session.paused and track_id == current_id:
+                            session.resume_track()
+                            state.set_state(state.STATE_RECORDING)
+                            logging.info(f"Resumed recording: {track['name']}")
+
                         # Handle track change
                         if track_id != current_id:
                             lead_ms = playback_lead_ms(playback, poll_started, poll_gap_ms)
@@ -367,8 +373,16 @@ def main():
                         ))
 
                     else:
-                        # Not playing - cleanup if needed
-                        if state.is_recording:
+                        paused_item = playback.get('item') if playback else None
+                        if (state.is_recording and paused_item
+                                and paused_item.get('id') == current_id):
+                            # Paused on the recording's own track: keep the file open
+                            if not session.paused:
+                                session.pause_track()
+                                state.set_state(state.STATE_PAUSED)
+                                logging.info(f"Paused recording: {paused_item['name']}")
+                        elif state.is_recording:
+                            # Not playing - cleanup if needed
                             state.set_state(state.STATE_STOPPING)
                             session.finish_track(lead_ms=0)
                             current_track = None

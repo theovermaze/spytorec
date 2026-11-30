@@ -111,6 +111,14 @@ def _audio_worker(control_q: mp.Queue, meter_q: mp.Queue, event_q: mp.Queue,
                                     writer = None
                                 _status(status_q, 'ack', request_id)
                         
+                        elif cmd[0] == "pause":
+                            tracker.pause()
+                            _status(status_q, 'ack', request_id)
+
+                        elif cmd[0] == "resume":
+                            tracker.resume()
+                            _status(status_q, 'ack', request_id)
+
                         elif cmd[0] == "shutdown":
                             tail = tracker.end()
                             if writer is not None:
@@ -331,6 +339,16 @@ def stop_recording(lead_ms=None):
     None stops immediately (skip, error recovery, or shutdown).
     """
     send_command("stop", lead_ms)
+
+
+def pause_recording():
+    """Keep the recording open but stop it taking audio (playback paused)."""
+    send_command("pause")
+
+
+def resume_recording():
+    """Continue the paused recording from the first sound that arrives."""
+    send_command("resume")
 
 
 def shutdown_audio_process():

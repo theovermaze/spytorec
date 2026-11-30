@@ -18,6 +18,60 @@ from tests.test_recording import TRACK, config
 
 
 class CliLifecycleTests(unittest.TestCase):
+    def _patch_cli(self, cfg, source, output):
+        """Stands in for hardware, Spotify, the keyboard and the audio process."""
+        keyboard = mock.Mock()
+        keyboard.kbhit.return_value = False
+        for name, value in [('current_state', state.STATE_INIT), ('last_error_msg', ''),
+                            ('stop_event', threading.Event()),
+                            ('is_recording', False), ('watchdog_file_ref', None),
+                            ('current_track_id_ref', None)]:
+            self.enterContext(mock.patch.object(state, name, value))
+        self.enterContext(mock.patch.object(cli, 'console', Console(file=output, force_terminal=False)))
+        self.enterContext(mock.patch.object(cli, 'load_config', return_value=cfg))
+        self.enterContext(mock.patch.object(cli, 'setup_logging'))
+        self.enterContext(mock.patch.object(cli, 'load_blocklist', return_value=[]))
+        self.enterContext(mock.patch.object(cli, 'discover_hardware', return_value=('Fake', 'fake', 48000, 2)))
+        self.enterContext(mock.patch.object(cli, 'get_source', return_value=source))
+        self.enterContext(mock.patch.object(cli, 'KBHit', return_value=keyboard))
+        self.enterContext(mock.patch.object(cli, 'send_webhook'))
+        self.enterContext(mock.patch.object(cli, 'watchdog_worker',
+                                           side_effect=lambda cfg: state.stop_event.wait()))
+        self.enterContext(mock.patch.object(cli, 'Live'))
+        self.enterContext(mock.patch.object(cli.signal, 'signal'))
+        self.enterContext(mock.patch.object(cli.atexit, 'register'))
+        self.enterContext(mock.patch.object(cli.time, 'sleep'))
+        self.enterContext(mock.patch('sys.argv', ['spytorec']))
+        self.enterContext(mock.patch('spytorec.session.audio.shutdown_audio_process'))
+        self.enterContext(mock.patch.object(cli, 'check_audio_health'))
+        self.enterContext(mock.patch.object(cli, 'read_events', return_value=[]))
+        self.enterContext(mock.patch.object(cli, 'read_meters', return_value=None))
+        self.enterContext(mock.patch('spytorec.session.audio.start_recording', side_effect=lambda path, *_: sf.write(
+            path, np.random.default_rng(7).uniform(-0.5, 0.5, (24000, 2)), 48000, subtype='PCM_24')))
+        return {
+            'keyboard': keyboard,
+            'dashboard': self.enterContext(mock.patch.object(cli, 'build_dashboard', return_value=Panel('Test'))),
+            'pipeline': self.enterContext(mock.patch('spytorec.session.audio.start_audio_process')),
+            'stop': self.enterContext(mock.patch('spytorec.session.audio.stop_recording')),
+            'pause': self.enterContext(mock.patch('spytorec.session.audio.pause_recording')),
+            'resume': self.enterContext(mock.patch('spytorec.session.audio.resume_recording')),
+        }
+
+    @staticmethod
+    def _source(playbacks):
+        """A track source serving `playbacks` in turn, then stopping the session."""
+        source = mock.Mock()
+        source.name = 'Test source'
+        feed = iter(playbacks)
+        def poll():
+            try:
+                return next(feed)
+            except StopIteration:
+                state.stop_event.set()
+                return None
+        source.get_playback.side_effect = poll
+        return source
+
     def test_mp3_request_saves_two_flacs_and_uses_flac_for_display_and_duplicates(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -45,25 +99,10 @@ class CliLifecycleTests(unittest.TestCase):
                     self.assertTrue(saved_first.wait(2))
                 return next(playback)
             source.get_playback.side_effect = poll
-            keyboard = mock.Mock()
+            mocks = self._patch_cli(cfg, source, output)
+            keyboard = mocks['keyboard']
             keyboard.kbhit.side_effect = [False, False, True]
             keyboard.getch.return_value = 'q'
-            for name, value in [('current_state', state.STATE_INIT), ('last_error_msg', ''),
-                                ('stop_event', threading.Event()),
-                                ('is_recording', False), ('watchdog_file_ref', None),
-                                ('current_track_id_ref', None)]:
-                self.enterContext(mock.patch.object(state, name, value))
-            self.enterContext(mock.patch.object(cli, 'console', Console(file=output, force_terminal=False)))
-            self.enterContext(mock.patch.object(cli, 'load_config', return_value=cfg))
-            self.enterContext(mock.patch.object(cli, 'setup_logging'))
-            self.enterContext(mock.patch.object(cli, 'load_blocklist', return_value=[]))
-            self.enterContext(mock.patch.object(cli, 'discover_hardware', return_value=('Fake', 'fake', 48000, 2)))
-            self.enterContext(mock.patch.object(cli, 'get_source', return_value=source))
-            self.enterContext(mock.patch.object(cli, 'KBHit', return_value=keyboard))
-            self.enterContext(mock.patch.object(cli, 'send_webhook'))
-            self.enterContext(mock.patch.object(cli, 'watchdog_worker',
-                                               side_effect=lambda cfg: state.stop_event.wait()))
-            self.enterContext(mock.patch.object(cli, 'Live'))
             real_finalize = cli.finalize
             def save(*args):
                 result = real_finalize(*args)
@@ -71,29 +110,77 @@ class CliLifecycleTests(unittest.TestCase):
                     saved_first.set()
                 return result
             self.enterContext(mock.patch.object(cli, 'finalize', side_effect=save))
-            self.enterContext(mock.patch.object(cli.signal, 'signal'))
-            self.enterContext(mock.patch.object(cli.atexit, 'register'))
-            self.enterContext(mock.patch.object(cli.time, 'sleep'))
-            self.enterContext(mock.patch('sys.argv', ['spytorec']))
-            dashboard = self.enterContext(mock.patch.object(cli, 'build_dashboard', return_value=Panel('Test')))
-            pipeline = self.enterContext(mock.patch('spytorec.session.audio.start_audio_process'))
-            self.enterContext(mock.patch('spytorec.session.audio.shutdown_audio_process'))
-            self.enterContext(mock.patch.object(cli, 'check_audio_health'))
-            self.enterContext(mock.patch.object(cli, 'read_events', return_value=[]))
-            self.enterContext(mock.patch.object(cli, 'read_meters', return_value=None))
-            self.enterContext(mock.patch('spytorec.session.audio.stop_recording'))
-            self.enterContext(mock.patch('spytorec.session.audio.start_recording', side_effect=lambda path, *_: sf.write(
-                path, np.random.default_rng(7).uniform(-0.5, 0.5, (24000, 2)), 48000, subtype='PCM_24')))
             with self.assertLogs(level='WARNING'):
                 cli.main()
-            pipeline.assert_called_once()
+            mocks['pipeline'].assert_called_once()
             saved = list(root.rglob('*.flac'))
             self.assertEqual(len(saved), 2)
             self.assertEqual({FLAC(path)['title'][0] for path in saved}, {'Song', 'Second'})
             self.assertFalse(list(root.rglob('*.mp3')))
             self.assertFalse(list(root.glob('.tmp_*')))
-            self.assertTrue(all(call.args[12] == 'flac' for call in dashboard.call_args_list))
+            self.assertTrue(all(call.args[12] == 'flac' for call in mocks['dashboard'].call_args_list))
             self.assertIn('Saving this session as FLAC', output.getvalue())
             self.assertIn('2 recorded', output.getvalue())
             self.assertIn('Skipping Duplicate', output.getvalue())
             source.close.assert_called_once()
+
+    def test_a_paused_track_is_resumed_in_the_same_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            output = io.StringIO()
+            playing = {'is_playing': True, 'item': TRACK, 'progress_ms': 1000}
+            paused = dict(playing, is_playing=False, progress_ms=5000)
+            source = self._source([playing, paused, paused, dict(playing, progress_ms=5000), playing])
+            mocks = self._patch_cli(cfg, source, output)
+
+            cli.main()
+
+            mocks['pause'].assert_called_once_with()
+            mocks['resume'].assert_called_once_with()
+            # Closed once, at shutdown: the pause neither finished nor restarted it
+            mocks['stop'].assert_called_once()
+            saved = list(root.rglob('*.flac'))
+            self.assertEqual(len(saved), 1)
+            self.assertNotIn('Skipping Duplicate', output.getvalue())
+            self.assertIn('1 recorded', output.getvalue())
+            source.wait.assert_called()
+
+    def test_a_different_track_after_a_pause_finishes_the_paused_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            output = io.StringIO()
+            playing = {'is_playing': True, 'item': TRACK, 'progress_ms': 1000}
+            paused = dict(playing, is_playing=False)
+            second = {'is_playing': True, 'item': dict(TRACK, id='two', name='Second'),
+                      'progress_ms': 0}
+            source = self._source([playing, paused, second])
+            mocks = self._patch_cli(cfg, source, output)
+
+            cli.main()
+
+            mocks['pause'].assert_called_once_with()
+            mocks['resume'].assert_not_called()
+            self.assertEqual(len(list(root.rglob('*.flac'))), 2)
+
+    def test_stopping_while_paused_finishes_the_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = config(root)
+            cfg['Recording']['force_unity_gain'] = 'false'
+            cfg['Debug']['watchdog_enabled'] = 'false'
+            output = io.StringIO()
+            playing = {'is_playing': True, 'item': TRACK, 'progress_ms': 1000}
+            source = self._source([playing, dict(playing, is_playing=False), None, None])
+            mocks = self._patch_cli(cfg, source, output)
+
+            cli.main()
+
+            mocks['pause'].assert_called_once_with()
+            mocks['stop'].assert_called_once_with(0)
+            self.assertEqual(len(list(root.rglob('*.flac'))), 1)

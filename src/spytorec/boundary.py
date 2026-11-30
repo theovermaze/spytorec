@@ -74,6 +74,8 @@ class BoundaryTracker:
 
         self._open = False
         self._hold = None
+        self._pause = None
+        self._resuming = False
 
         logging.info(f"Audio buffer: {preroll_seconds}s ({blocks} blocks), "
                      f"capture delay {self._capture_delay_ms:.0f}ms")
@@ -87,12 +89,38 @@ class BoundaryTracker:
     def holding(self) -> bool:
         return self._hold is not None
 
+    @property
+    def paused(self) -> bool:
+        return self._pause is not None
+
+    def pause(self) -> None:
+        """Stops the recording taking audio while playback is paused.
+
+        The capture trails the player, so the last of the track is still on its
+        way: sound keeps flowing until the pause's silence turns up, or until
+        the delay and its window have passed. A recording still holding for its
+        boundary is left to the hold.
+        """
+        if not self._open or self._hold is not None:
+            return
+        self._pause = _Pause(self._blocks(self._capture_delay_ms + self._boundary_window_ms))
+        self._resuming = False
+
+    def resume(self) -> None:
+        """Takes audio again from the first sound after the pause."""
+        if self._pause is None:
+            return
+        self._pause = None
+        self._resuming = True
+
     def begin(self, lead_ms: float):
         """Opens a recording at the start of the track, reported `lead_ms` in.
         Returns (blocks of the track already captured, whether now holding).
         """
         self._open = True
         self._hold = None
+        self._pause = None
+        self._resuming = False
         self._tail.clear()
 
         opening = self._opening_from_buffer(lead_ms)
@@ -114,21 +142,35 @@ class BoundaryTracker:
             return []
         if self._hold is not None:
             return self._hold_block(block)
+        if self._pause is not None:
+            return self._to_tail(self._pause.take(block))
+        if self._resuming:
+            if _is_silent(block):
+                return []
+            self._resuming = False
 
-        self._tail.append(block)
-        if len(self._tail) > self._tail_blocks:
-            return [self._tail.popleft()]
-        return []
+        return self._to_tail([block])
+
+    def _to_tail(self, blocks: list) -> list:
+        """Queues blocks behind the tail, returning what falls out of it."""
+        self._tail.extend(blocks)
+        due = []
+        while len(self._tail) > self._tail_blocks:
+            due.append(self._tail.popleft())
+        return due
 
     def end(self, lead_ms: float = None) -> list:
         """Closes the recording, returning the rest of it for the writer.
         `lead_ms` is how far into the next track the source reports it, whose
         opening is left out. The pre-roll keeps filling.
         """
-        was_open = self._open and self._hold is None
+        # Paused, the next track's opening never reached the tail: nothing to trim
+        was_open = self._open and self._hold is None and self._pause is None
         tail = list(self._tail)
         self._open = False
         self._hold = None
+        self._pause = None
+        self._resuming = False
         self._tail.clear()
 
         if not was_open or lead_ms is None:
@@ -236,6 +278,34 @@ class _Hold:
         self.lead_ms = lead_ms
         self.target = target
         self.window = window
+
+
+class _Pause:
+    """The audio still due to a recording after its playback paused."""
+
+    __slots__ = ('budget', 'silent', 'settled')
+
+    def __init__(self, budget: int):
+        self.budget = budget
+        self.silent = []
+        self.settled = False
+
+    def take(self, block: np.ndarray) -> list:
+        """The blocks to record for one block captured while paused."""
+        if self.settled or self.budget <= 0:
+            self.settled = True
+            return []
+        self.budget -= 1
+
+        if _is_silent(block):
+            # A gap: the pause has reached the capture
+            self.silent.append(block)
+            if len(self.silent) >= _GAP_BLOCKS:
+                self.settled = True
+            return []
+
+        taken, self.silent = self.silent + [block], []
+        return taken
 
 
 def _first_gap_end(chunks: list):
