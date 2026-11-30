@@ -29,7 +29,7 @@ from spytorec.audio_process import (
 from spytorec.session import RecordingSession, effective_output_format, playback_lead_ms
 from spytorec.boundary import settings_from_config
 from spytorec.recording import (
-    get_final_path, find_recording, next_index, finalize, watchdog_worker, BackgroundFinalizer
+    get_final_path, find_recording, next_index, finalize, is_incomplete, watchdog_worker, BackgroundFinalizer
 )
 from spytorec.spotify.selector import get_source
 from spytorec.blocklist import load_blocklist, is_track_blocked
@@ -396,8 +396,15 @@ def main():
                                 state.current_track_id_ref = track_id
                                 continue
 
-                            # 2. Check duplicate
-                            if existing_path and not cfg['Recording'].getboolean('overwrite_existing'):
+                            # 2. Check duplicate: one cut short is recorded again,
+                            # under its old number, and replaced once saved
+                            if (existing_path and cfg['Recording'].getboolean('replace_incomplete', fallback=True)
+                                    and not cfg['Recording'].getboolean('overwrite_existing')
+                                    and is_incomplete(existing_path, track)):
+                                logging.info(f"Recording again, the saved one is incomplete: {existing_path.name}")
+                                console.print(f"[yellow]Recording again (saved copy incomplete): {track['name']}[/yellow]")
+                                track = dict(track, replaces=str(existing_path))
+                            elif existing_path and not cfg['Recording'].getboolean('overwrite_existing'):
                                 console.print(f"[yellow]Skipping Duplicate: {track['name']} - {track['artists'][0]['name']}[/yellow]")
                                 logging.info(f"Skipping duplicate: {existing_path.name}")
                                 track_history.append({'name': track['name'], 'artist': track['artists'][0]['name'], 'size': 0, 'status': 'skip'})

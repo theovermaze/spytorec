@@ -176,7 +176,7 @@ Fields: `{artist}`, `{album}`, `{title}`, `{track_no}` (position on the album), 
 spytorec --folder "Weihnachtslieder für Kinder"
 ```
 
-gives `Weihnachtslieder für Kinder/01 - Rolf Zuckowski - In der Weihnachtsbäckerei.flac`, `02 - …`. Stopping and starting again carries on numbering. A track already in the folder is skipped whatever its number (or, with `overwrite_existing = true`, recorded again under its old number). `--folder` lasts for the session only; set `organize_by = folder` and `folder` in config.ini to keep it.
+gives `Weihnachtslieder für Kinder/01 - Rolf Zuckowski - In der Weihnachtsbäckerei.flac`, `02 - …`. Stopping and starting again carries on numbering. A track already in the folder is skipped whatever its number (or, with `overwrite_existing = true`, recorded again under its old number). A saved recording more than 5 s shorter than its track - quitting while paused, or joining a track part-way - is recorded again the next time the track plays, keeps its number and is replaced once the new one is longer (`replace_incomplete = false` in `[Recording]` turns this off). `--folder` lasts for the session only; set `organize_by = folder` and `folder` in config.ini to keep it.
 
 Recordings in a folder are tagged as one album, so a player shows the playlist in order: album = the folder name, track number = `{index}`, album artist = `folder_album_artist` (empty: none). Artist and title stay the track's own. A release date the source cannot tell is left out rather than tagged `0000`.
 

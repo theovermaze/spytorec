@@ -284,6 +284,55 @@ class CliLifecycleTests(unittest.TestCase):
             self.assertGreater((folder / '02 - Artist - Song.flac').stat().st_size, 0)
             self.assertFalse((folder / '10 - Artist - Song.flac').exists())
 
+    def test_an_incomplete_recording_is_recorded_again_under_its_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            # Quit while paused: a stub of a minute-long track
+            stub = folder / '02 - Artist - Song.flac'
+            sf.write(stub, np.zeros((4800, 2)), 48000, subtype='PCM_24')
+            (folder / '09 - Artist - Later.flac').write_bytes(b'')
+
+            _, output = self._record_playlist(root, [dict(TRACK, duration_ms=60000)])
+
+            self.assertNotIn('Skipping Duplicate', output)
+            self.assertEqual(sf.info(stub).frames, 24000)
+            self.assertEqual(FLAC(stub)['tracknumber'], ['02'])
+            self.assertFalse((folder / '10 - Artist - Song.flac').exists())
+
+    def test_a_complete_recording_is_still_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            saved = folder / '02 - Artist - Song.flac'
+            sf.write(saved, np.zeros((48000 * 8, 2)), 48000, subtype='PCM_24')
+
+            _, output = self._record_playlist(root, [dict(TRACK, duration_ms=10000)])
+
+            self.assertIn('Skipping Duplicate', output)
+            self.assertEqual(sf.info(saved).frames, 48000 * 8)
+
+    def test_replacing_incomplete_recordings_can_be_turned_off(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / 'Weihnachtslieder für Kinder'
+            folder.mkdir()
+            stub = folder / '02 - Artist - Song.flac'
+            sf.write(stub, np.zeros((4800, 2)), 48000, subtype='PCM_24')
+            real_config = config
+            def no_replace(out_dir):
+                cfg = real_config(out_dir)
+                cfg['Recording']['replace_incomplete'] = 'false'
+                return cfg
+
+            with mock.patch(f'{__name__}.config', no_replace):
+                _, output = self._record_playlist(root, [dict(TRACK, duration_ms=60000)])
+
+            self.assertIn('Skipping Duplicate', output)
+            self.assertEqual(sf.info(stub).frames, 4800)
+
     def test_without_folder_the_config_decides(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
