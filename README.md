@@ -94,6 +94,27 @@ SpytoRec v8.1.0+ is now an installable Python package.
    spytorec
    ```
 
+Track changes come from the Spotify desktop app over MPRIS/D-Bus (`org.mpris.MediaPlayer2.spotify`): no Spotify API credentials or Premium needed. Check that Spotify is visible there with `playerctl -p spotify metadata`.
+
+---
+
+## 🎛️ Track Source
+
+`config.ini` picks where "what's playing" comes from:
+
+```ini
+[Source]
+track_source = mpris
+```
+
+| Value   | Source                                                            | Credentials |
+|---------|-------------------------------------------------------------------|-------------|
+| `mpris` | Spotify desktop app over MPRIS/D-Bus — default on Linux           | none        |
+| `api`   | Spotify Web API (any platform)                                    | `[SpotifyAPI]` client id/secret, Premium |
+| `auto`  | The platform's own source: AppleScript on macOS, system media controls on Windows, MPRIS elsewhere | none |
+
+MPRIS is signal-driven: SpytoRec reacts to Spotify's `PropertiesChanged` signals instead of polling. Pause and resume keep the track in the same file, and a seek is never taken for a track change. If no D-Bus session bus is reachable and `[SpotifyAPI]` credentials are set, the Web API stands in.
+
 ---
 
 ## 🛠️ Usage & CLI
@@ -129,6 +150,8 @@ spytorec --help
 - FLAC includes embedded album art
 - Duplicate checking by track ID and filename
 - Metadata includes artist, album, and title
+- Dots and colons in titles and artist/album folders become `-` (`Kapitel 1.1` → `Kapitel 1-1`)
+- Pausing a track keeps recording it into the same file; the pause itself is left out
 - Closes native FLAC files before embedding metadata
 - Failed saves retain the temporary audio and print its recovery path
 
@@ -154,7 +177,7 @@ With the v8.1.0 modular package foundation in place, here are the major architec
 
 ### 1. Zero-Latency Track Changes (OS Media APIs)
 * **Goal:** Stop depending on the Spotify Web API on Linux (quota limits, latency, and now blocked entirely for non-Premium accounts) and read playback from the OS / local Spotify app instead, like Windows and macOS.
-* **How:** Hook into the OS-level media events (on Linux, `PropertiesChanged` signals from `org.mpris.MediaPlayer2.spotify` over MPRIS/D-Bus, which also carries real Spotify track ids and cover art urls) to get zero-latency event triggers the exact millisecond a track changes.
+* **Status:** Done on Linux: `track_source = mpris` follows `PropertiesChanged` signals from `org.mpris.MediaPlayer2.spotify` (see [Track Source](#️-track-source)). Windows and macOS still poll their OS sources.
 
 ### 2. Standalone Executable
 * **Goal:** Allow non-developers to run SpytoRec without installing Python or `pip`.
